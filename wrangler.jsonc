@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "x402-micropayment-rail",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/",
+      "/index.html",
+      "/styles.css",
+      "/app.js",
+      "/lib/*",
+      "/api/*",
+      "/facilitator/*"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PAYMENT_LEDGER",
+        "class_name": "PaymentLedger"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PaymentLedger"
+      ]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

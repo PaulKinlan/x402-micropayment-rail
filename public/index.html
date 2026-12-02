@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>x402 Micropayment Rail — HTTP 402 exact &amp; upto DO Settlement Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <nav class="breadcrumb" aria-label="Primary essays and protocol references">
+        <a href="https://aifoc.us/labs/" target="_blank" rel="noopener noreferrer">aifoc.us / Labs</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="https://github.com/PaulKinlan/x402-micropayment-rail" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href="https://www.x402.org/" target="_blank" rel="noopener noreferrer">x402 Spec</a>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href="https://github.com/coinbase/x402" target="_blank" rel="noopener noreferrer">coinbase/x402</a>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href="https://www.rfc-editor.org/rfc/rfc9110#section-15.5.3" target="_blank" rel="noopener noreferrer">RFC 9110 §15.5.3 (402)</a>
+      </nav>
+      <div class="status-pills" aria-live="polite">
+        <span id="wallet-balance-pill" class="pill pill-warn">Wallet: Initializing…</span>
+        <span id="do-status-pill" class="pill pill-neutral">Ledger: DO SQLite</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container page-main">
+    <section class="hero" aria-labelledby="page-title">
+      <p class="kicker">Track 9 · Agent Discovery, Auth &amp; Protocol Bridges · HTTP 402 + SQLite Durable Object</p>
+      <h1 id="page-title">x402 Micropayment Rail</h1>
+      <p class="lede">
+        <strong>Problem &amp; Hypothesis:</strong> Anonymous HTTP crawls and per-request agent calls cannot sustain metered APIs behind manual API-key signups. An HTTP <code>402 Payment Required</code> rail (<code>PAYMENT-REQUIRED</code> &rarr; WebCrypto ECDSA P-256 <code>PAYMENT-SIGNATURE</code> &rarr; <code>PAYMENT-RESPONSE</code>) backed by an atomic Cloudflare Durable Object SQLite ledger supports both single-shot <code>exact</code> charges and streaming metered <code>upto</code> settlement idempotently on network retries—while exposing where external verification latency and header-flush timing break naive designs.
+      </p>
+    </section>
+
+    <section class="why-callout" aria-label="Falsifiable hypothesis signals and starting steps">
+      <div class="why-callout-grid">
+        <div class="why-callout-item">
+          <span class="why-label">Confirm signal</span>
+          <p><code>GET /api/paid/article</code> completes <code>402</code> &rarr; P-256 sign &rarr; <code>200</code> with <code>PAYMENT-RESPONSE</code>; retrying the same <code>Idempotency-Key</code> + nonce debits once; streaming <code>upto</code> aborts mid-stream and settles strictly delivered chunks.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">Falsify / boundary limits</span>
+          <p>Cross-resource nonce reuse rejects with <code>409 NONCE_ALREADY_SETTLED</code>; 80 ms simulated uncached RPC verification dominates fast edge latency; SSE headers flush before chunk 1 so the final <code>upto</code> receipt travels in a terminal SSE frame rather than a response header.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What to try first</span>
+          <p>Run the <strong>1-Click <code>exact</code> Flow</strong>, toggle <strong>Abort Mid-Stream</strong> in the <strong><code>upto</code> SSE Runner</strong> to verify partial billing, then execute all <strong>4 Failure &amp; Latency Tests</strong> below.</p>
+        </div>
+      </div>
+    </section>
+
+    <nav class="lab-jump-bar" aria-label="Quick section navigation">
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Live x402 Workbench</a>
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; How This Is Set Up</a>
+    </nav>
+
+    <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
+
+    <section class="panel wallet-bar" aria-labelledby="wallet-heading">
+      <div class="wallet-bar-head">
+        <div>
+          <h2 id="wallet-heading">Session Payer Wallet &amp; P-256 Keypair</h2>
+          <p class="panel-sub">Private key stays in browser WebCrypto memory; public JWK, balance, and settled nonces live in <code>PaymentLedger</code> SQLite Durable Object.</p>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="topup-btn" class="secondary-btn">Top Up +$0.050</button>
+          <button type="button" id="reset-wallet-btn" class="secondary-btn">Reset Session Ledger</button>
+        </div>
+      </div>
+      <div class="metric-strip">
+        <div class="metric-box">
+          <span class="metric-label">Balance</span>
+          <strong id="metric-balance" class="metric-value">$0.050000</strong>
+          <span id="metric-balance-units" class="metric-sub">50,000 µUSDC</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Total Settled</span>
+          <strong id="metric-spent" class="metric-value">$0.000000</strong>
+          <span id="metric-spent-units" class="metric-sub">0 µUSDC</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Wallet ID</span>
+          <strong id="metric-wallet-id" class="metric-value mono-sm">initializing…</strong>
+          <span id="metric-nonce-next" class="metric-sub">Next nonce: #1</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">ECDSA P-256 Thumbprint</span>
+          <strong id="metric-thumbprint" class="metric-value mono-sm">generating…</strong>
+          <span class="metric-sub">RFC 7638 SHA-256 JWK</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="flows-grid" aria-label="Live x402 payment schemes">
+      <article class="panel flow-card" aria-labelledby="exact-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="exact-heading">1. <code>exact</code> Scheme — Single-Shot Micro-Charge</h2>
+            <p class="panel-sub"><code>GET /api/paid/article</code> · Fixed price <code>1,000 µUSDC</code> (<code>$0.001</code>) via <code>/facilitator/verify</code> + atomic <code>/facilitator/settle</code></p>
+          </div>
+          <span id="exact-status-pill" class="pill pill-neutral">Idle</span>
+        </div>
+
+        <div class="step-track" aria-label="exact protocol steps">
+          <span id="exact-step-1" class="step-chip">1. 402 Challenge</span>
+          <span id="exact-step-2" class="step-chip">2. P-256 Sign</span>
+          <span id="exact-step-3" class="step-chip">3. 200 + Receipt</span>
+        </div>
+
+        <div class="flow-actions">
+          <button type="button" id="run-exact-btn" class="primary-btn">Run 1-Click exact Flow ($0.001)</button>
+          <button type="button" id="probe-402-only-btn" class="secondary-btn">Probe Raw 402 Only</button>
+        </div>
+
+        <div class="telemetry-row" id="exact-telemetry">
+          <div class="telemetry-cell">
+            <span class="metric-label">Verify</span>
+            <strong id="exact-verify-ms">—</strong>
+          </div>
+          <div class="telemetry-cell">
+            <span class="metric-label">Settle</span>
+            <strong id="exact-settle-ms">—</strong>
+          </div>
+          <div class="telemetry-cell">
+            <span class="metric-label">Round-Trip</span>
+            <strong id="exact-total-ms">—</strong>
+          </div>
+          <div class="telemetry-cell">
+            <span class="metric-label">Overhead Share</span>
+            <strong id="exact-overhead-pct">—</strong>
+          </div>
+        </div>
+
+        <pre tabindex="0" class="code-view compact-pre"><code id="exact-output" data-lang="auto">Click "Run 1-Click exact Flow ($0.001)" to trigger HTTP 402, decode PAYMENT-REQUIRED, sign PAYMENT-SIGNATURE with WebCrypto P-256, and receive 200 + PAYMENT-RESPONSE.</code></pre>
+      </article>
+
+      <article class="panel flow-card" aria-labelledby="upto-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="upto-heading">2. <code>upto</code> Scheme — Metered SSE Stream</h2>
+            <p class="panel-sub"><code>GET /api/paid/stream</code> · <code>500 µUSDC</code> (<code>$0.0005</code>) per chunk · Settles strictly delivered units</p>
+          </div>
+          <span id="upto-status-pill" class="pill pill-neutral">Idle</span>
+        </div>
+
+        <form id="upto-form" class="upto-controls">
+          <div class="field">
+            <label for="upto-chunks">Requested Chunks</label>
+            <select id="upto-chunks" name="chunks">
+              <option value="4">4 chunks ($0.0020)</option>
+              <option value="8" selected>8 chunks ($0.0040)</option>
+              <option value="12">12 chunks ($0.0060)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="upto-ceiling">Signed Ceiling</label>
+            <select id="upto-ceiling" name="ceiling">
+              <option value="10000" selected>$0.0100 (10,000 µUSDC)</option>
+              <option value="5000">$0.0050 (5,000 µUSDC)</option>
+              <option value="2500">$0.0025 (2,500 µUSDC · caps at 5)</option>
+            </select>
+          </div>
+          <div class="field checkbox-field">
+            <label class="checkbox-label" for="upto-abort-toggle">
+              <input id="upto-abort-toggle" type="checkbox">
+              <span>Abort Mid-Stream</span>
+            </label>
+            <div class="inline-abort-row">
+              <label for="upto-abort-after" class="sr-only">Abort after chunk count</label>
+              <span class="mini-label">After chunk:</span>
+              <input id="upto-abort-after" type="number" min="1" max="11" value="3">
+            </div>
+          </div>
+        </form>
+
+        <div class="flow-actions">
+          <button type="button" id="run-upto-btn" class="primary-btn">Run upto Metered Stream</button>
+          <button type="button" id="abort-stream-btn" class="danger-btn" disabled>Abort Active Stream Now</button>
+        </div>
+
+        <div class="meter-box" aria-live="polite">
+          <div class="meter-labels">
+            <span id="meter-summary">Authorized ceiling vs. settled usage appears here.</span>
+            <span id="meter-release" class="mono-sm">Released: —</span>
+          </div>
+          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter-progressbar">
+            <div class="meter-fill" id="meter-fill"></div>
+          </div>
+        </div>
+
+        <pre tabindex="0" class="code-view compact-pre"><code id="upto-output" data-lang="auto">Toggle "Abort Mid-Stream" to verify partial settlement: authorizing a $0.010 ceiling and aborting after 3 chunks debits strictly $0.0015 (1,500 µUSDC) and releases $0.0085.</code></pre>
+      </article>
+    </section>
+
+    <section class="panel attack-lab" aria-labelledby="attack-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="attack-heading">Falsification Workbench: 4 Executable Failure &amp; Latency Tests</h2>
+          <p class="panel-sub">Every button executes real HTTP calls against the Worker and <code>PaymentLedger</code> SQLite Durable Object, inspecting exact balances and wire codes.</p>
+        </div>
+        <button type="button" id="run-all-tests-btn" class="secondary-btn">Run All 4 Tests Sequentially</button>
+      </div>
+
+      <div class="attack-cards-grid">
+        <article class="attack-card">
+          <div class="attack-card-head">
+            <h3>1. Idempotent Network Retry</h3>
+            <span id="test-1-badge" class="pill pill-neutral">Not Run</span>
+          </div>
+          <p>Submits a signed <code>exact</code> request with <code>Idempotency-Key</code> + <code>txNonce</code>, then replays the exact same request. Verifies cached <code>200 PAYMENT-RESPONSE</code> with <code>idempotentReplay: true</code> and exactly <strong>1 debit</strong>.</p>
+          <button type="button" id="test-1-btn" class="secondary-btn">Run Idempotent Retry</button>
+        </article>
+
+        <article class="attack-card">
+          <div class="attack-card-head">
+            <h3>2. Cross-Resource Double-Spend Replay</h3>
+            <span id="test-2-badge" class="pill pill-neutral">Not Run</span>
+          </div>
+          <p>Reuses a spent <code>txNonce</code> from <code>/api/paid/article</code> without a matching idempotency key and re-signs it for <code>/api/paid/stream</code>. Verifies <code>409 NONCE_ALREADY_SETTLED</code> and <strong>0 extra debit</strong>.</p>
+          <button type="button" id="test-2-btn" class="danger-btn">Run Double-Spend Replay</button>
+        </article>
+
+        <article class="attack-card">
+          <div class="attack-card-head">
+            <h3>3. Insufficient Balance &amp; Under-Authorized Ceiling</h3>
+            <span id="test-3-badge" class="pill pill-neutral">Not Run</span>
+          </div>
+          <p>Probes (a) signing <code>500 µUSDC</code> for a <code>1,000 µUSDC</code> resource (<code>402 UNDER_AUTHORIZED_AMOUNT</code>) and (b) signing a ceiling exceeding wallet balance (<code>402 INSUFFICIENT_BALANCE</code>).</p>
+          <button type="button" id="test-3-btn" class="secondary-btn">Run Balance &amp; Ceiling Probes</button>
+        </article>
+
+        <article class="attack-card">
+          <div class="attack-card-head">
+            <h3>4. Verify-Latency: Warm DO vs. 80 ms External RPC</h3>
+            <span id="test-4-badge" class="pill pill-neutral">Not Run</span>
+          </div>
+          <p>Measures 3 live <code>exact</code> calls against Warm Single-DO (<code>0 ms</code> RPC) vs. 3 calls with Simulated Uncached External RPC (<code>80 ms</code>), quantifying when verification swamps fast edge calls.</p>
+          <button type="button" id="test-4-btn" class="primary-btn">Run Verify-Latency Comparison</button>
+        </article>
+      </div>
+
+      <div id="latency-compare-wrap" class="latency-table-wrap" hidden>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Verification Path</th>
+              <th scope="col">Samples</th>
+              <th scope="col">Avg Verify (ms)</th>
+              <th scope="col">Avg Settle (ms)</th>
+              <th scope="col">Avg Total (ms)</th>
+              <th scope="col">Payment Overhead Share</th>
+            </tr>
+          </thead>
+          <tbody id="latency-compare-tbody"></tbody>
+        </table>
+      </div>
+
+      <pre tabindex="0" class="code-view compact-pre"><code id="attack-output" data-lang="auto">Run any of the 4 tests above to inspect exact HTTP status codes, balance before/after assertions, and latency distributions.</code></pre>
+    </section>
+
+    <section class="workbench-grid" aria-label="Wire header inspector and Durable Object ledger">
+      <article class="panel" aria-labelledby="wire-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="wire-heading">Decoded x402 Wire &amp; Header Inspector</h2>
+            <p class="panel-sub">Inspect Base64 JSON headers from the most recent exchange</p>
+          </div>
+          <div class="tab-group" role="tablist" aria-label="Wire payload views">
+            <button type="button" class="tab-btn is-active" data-wire-tab="required" role="tab" aria-selected="true">PAYMENT-REQUIRED</button>
+            <button type="button" class="tab-btn" data-wire-tab="signature" role="tab" aria-selected="false">PAYMENT-SIGNATURE</button>
+            <button type="button" class="tab-btn" data-wire-tab="response" role="tab" aria-selected="false">PAYMENT-RESPONSE</button>
+            <button type="button" class="tab-btn" data-wire-tab="raw" role="tab" aria-selected="false">Raw HTTP</button>
+          </div>
+        </div>
+        <pre tabindex="0" class="code-view inspector-pre"><code id="wire-inspector-code" data-lang="json">{
+  "hint": "Execute an exact or upto flow above to inspect decoded x402 v2 headers here."
+}</code></pre>
+      </article>
+
+      <article class="panel" aria-labelledby="ledger-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="ledger-heading">Durable Object SQLite Settlement Ledger</h2>
+            <p class="panel-sub">Rows persisted in <code>settlements</code> table (<code>nonce PRIMARY KEY</code>)</p>
+          </div>
+          <span id="settlement-count-pill" class="pill pill-neutral">0 settled</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Tx / Nonce</th>
+                <th scope="col">Scheme</th>
+                <th scope="col">Resource</th>
+                <th scope="col">Authorized</th>
+                <th scope="col">Settled</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody id="settlements-tbody"></tbody>
+          </table>
+        </div>
+        <h3 class="sub-heading">Recent Edge Wire Events</h3>
+        <div id="wire-events-list" class="wire-events-list" aria-live="polite"></div>
+      </article>
+    </section>
+
+    <figure class="diagram-card" aria-labelledby="arch-title">
+      <div class="arch-head">
+        <span class="arch-kicker">Architecture</span>
+        <span id="arch-title" class="arch-heading">HTTP 402 challenge, P-256 client authorization &amp; atomic DO SQLite settlement</span>
+      </div>
+
+      <div class="arch-origin-zone">
+        <div class="arch-zone-label">Live End-to-End Request Path · Real WebCrypto P-256 + SQLite Durable Object</div>
+        <div class="arch-flow">
+          <section class="arch-node arch-node-client" aria-label="Browser or Agent Payer">
+            <span class="arch-node-tag">Payer Client</span>
+            <h3 class="arch-node-title">WebCrypto ECDSA P-256 Wallet</h3>
+            <code class="arch-code-pill">PAYMENT-SIGNATURE: base64(JSON)</code>
+            <ul class="arch-bullets">
+              <li>Receives <code>402</code> + Base64 JSON <code>PAYMENT-REQUIRED</code> challenge</li>
+              <li>Signs canonical authorization bound to <code>scheme</code>, <code>resource</code>, <code>payTo</code>, <code>maxAmount</code>, <code>validBefore</code>, and unique <code>nonce</code></li>
+              <li>Attaches <code>Idempotency-Key</code> so network retries never double-debit</li>
+            </ul>
+          </section>
+
+          <div class="arch-connector" aria-hidden="true">
+            <span class="arch-edge-label">HTTP 402 &rarr; Retry</span>
+            <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <section class="arch-node arch-node-broker" aria-label="Cloudflare Edge Worker">
+            <span class="arch-node-tag">Resource Server</span>
+            <h3 class="arch-node-title">Cloudflare Worker <code class="arch-inline-file">src/router.ts</code></h3>
+            <ol class="arch-steps">
+              <li><code>GET /api/paid/article</code> (<code>exact</code>): verifies &amp; settles <code>1,000 µUSDC</code> before returning <code>200</code> + <code>PAYMENT-RESPONSE</code></li>
+              <li><code>GET /api/paid/stream</code> (<code>upto</code>): verifies ceiling before flushing SSE headers, meters chunks at <code>500 µUSDC</code>, settles delivered units on completion or abort</li>
+              <li>Exposes <code>/facilitator/verify</code> and <code>/facilitator/settle</code> directly</li>
+            </ol>
+            <p class="arch-footnote">Strict CSP, <code>no-cache</code>, <code>nosniff</code>, and <code>frame-ancestors</code> enforced on every response.</p>
+          </section>
+
+          <div class="arch-connector" aria-hidden="true">
+            <span class="arch-edge-label">DO RPC</span>
+            <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div class="arch-outcomes" aria-label="PaymentLedger Durable Object outcomes">
+            <section class="arch-node arch-node-allow" aria-label="Atomic settlement">
+              <span class="arch-status arch-status-allow">200 SETTLED</span>
+              <h3 class="arch-node-title"><code>PaymentLedger</code> SQLite DO</h3>
+              <code class="arch-code-pill arch-code-allow">transactionSync: debit + INSERT nonce</code>
+              <div class="arch-chip-row" aria-label="Settlement guarantees">
+                <span class="arch-chip">nonce PRIMARY KEY</span>
+                <span class="arch-chip">Idempotency-Key cache</span>
+                <span class="arch-chip">Partial upto release</span>
+              </div>
+            </section>
+
+            <section class="arch-node arch-node-deny" aria-label="Fail-closed rejection">
+              <span class="arch-status arch-status-deny">402 / 409 REJECT</span>
+              <h3 class="arch-node-title">Fail-Closed Guards</h3>
+              <code class="arch-code-pill arch-code-deny">NONCE_ALREADY_SETTLED · INSUFFICIENT_BALANCE</code>
+              <p class="arch-note">Rejects cross-resource replay, key mismatch, expired TTL, or under-authorized ceilings with zero balance mutation.</p>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <section class="arch-worker-bar" aria-label="Streaming header-flush trade-off">
+        <div class="arch-worker-head">
+          <h3 class="arch-worker-title">Protocol Trade-Off: Streaming <code>upto</code> Header Flush Boundary</h3>
+          <span class="arch-worker-badge">Falsification Note</span>
+        </div>
+        <p class="arch-worker-desc">
+          Under <code>exact</code>, settlement completes before response headers flush, so <code>PAYMENT-RESPONSE</code> travels as an HTTP response header. Under streaming <code>upto</code> SSE, HTTP headers must flush before chunk 1 while final consumption is still unknown—so the settled receipt travels in the terminal <code>event: settlement</code> SSE frame and remains queryable via <code>GET /api/receipt/&lt;nonce&gt;</code> if the client drops the connection mid-stream.
+        </p>
+      </section>
+
+      <figcaption>
+        Every cryptographic verification and SQLite transaction runs inside this Worker and its <code>PaymentLedger</code> Durable Object. No mocked balances or client-side balance math are used for settlement decisions.
+      </figcaption>
+    </figure>
+
+    <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up and developer code blueprint">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">How This Is Set Up</span>
+        <h2>x402 v2 Challenge, P-256 Authorization &amp; Atomic SQLite Settlement</h2>
+        <p class="blueprint-intro">Replacing static API-key walls with HTTP <code>402 Payment Required</code> headers, WebCrypto P-256 authorizations, and single-writer Durable Object SQLite transactions.</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/x402-micropayment-rail/blob/main/public/lib/x402-protocol.js" target="_blank" rel="noopener noreferrer">public/lib/x402-protocol.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/x402-micropayment-rail/blob/main/src/ledger-core.ts" target="_blank" rel="noopener noreferrer">src/ledger-core.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/x402-micropayment-rail/blob/main/src/router.ts" target="_blank" rel="noopener noreferrer">src/router.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/x402-micropayment-rail/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/x402-micropayment-rail/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+        </div>
+      </div>
+
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Static API key + subscription wall</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Out-of-band signup, long-lived secret, opaque billing:
+const res = await fetch("https://api.example/brief", {
+  headers: { Authorization: "Bearer sk_live_long_lived_key" },
+});
+// No machine-readable price on 402; no per-call ceiling;
+// network retries risk double-billing unless custom logic exists.</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">x402 HTTP 402 + scoped P-256 authorization</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// 1. Unpaid probe returns 402 + base64 PAYMENT-REQUIRED challenge
+const probe = await fetch("/api/paid/article");
+const challenge = decodeX402Header(probe.headers.get("PAYMENT-REQUIRED"));
+
+// 2. Sign exact price or upto ceiling with unique nonce + Idempotency-Key
+const sig = await signPaymentAuthorization({
+  privateKey, publicKeyJwk, scheme: "exact",
+  payer: walletId, resource: "/api/paid/article",
+  maxAmount: challenge.accepts[0].amount, nonce,
+});
+const paid = await fetch("/api/paid/article", {
+  headers: {
+    "PAYMENT-SIGNATURE": encodeX402Header(sig),
+    "Idempotency-Key": idemKey,
+  },
+});
+const receipt = decodeX402Header(paid.headers.get("PAYMENT-RESPONSE"));</code></pre>
+        </div>
+      </div>
+
+      <details class="blueprint-details">
+        <summary>Atomic Durable Object SQLite Settlement Core (src/ledger-core.ts)</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// WebCrypto ECDSA P-256 verification runs async before entering transactionSync;
+// Nonce uniqueness, idempotency cache, balance check, and debit commit atomically:
+return this.storage.transactionSync(() =&gt; {
+  const existing = this.getSettlementByNonce(auth.nonce);
+  if (existing) {
+    if (idemKey &amp;&amp; existing.idempotency_key === idemKey &amp;&amp;
+        existing.wallet_id === auth.payer &amp;&amp;
+        existing.resource === input.expectedResource) {
+      return { ok: true, idempotentReplay: true, receipt: cachedReceipt };
+    }
+    return { ok: false, status: 409, code: "NONCE_ALREADY_SETTLED" };
+  }
+  if (wallet.balance &lt; settleAmount) {
+    return { ok: false, status: 402, code: "INSUFFICIENT_BALANCE" };
+  }
+  // Debit strictly settleAmount (exact price or delivered upto chunks)
+  this.storage.exec("UPDATE wallets SET balance = balance - ? WHERE wallet_id = ?", settleAmount, auth.payer);
+  this.storage.exec("INSERT INTO settlements (nonce, ...) VALUES (?, ...)", auth.nonce, ...);
+});</code></pre>
+      </details>
+
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Manual developer account signups, monthly subscription minimums, and long-lived bearer API keys copied into agent configurations.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Per-resource price or ceiling in <code>PAYMENT-REQUIRED</code>, cryptographic payer authorization bound to route and nonce, idempotent retry semantics, and exact delivered-unit billing.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>Browsers lack native HTTP 402 wallet mediation and trailer-header access in <code>fetch()</code> streams, so <code>upto</code> final receipts rely on terminal SSE events; off-edge blockchain RPC verification adds latency that requires warm facilitator caching or batched clearing.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>
+        x402 Micropayment Rail · Cloudflare Worker + <code>PaymentLedger</code> SQLite Durable Object ·
+        <a href="https://github.com/PaulKinlan/x402-micropayment-rail" target="_blank" rel="noopener noreferrer">Source Repository</a>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
