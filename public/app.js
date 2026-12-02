@@ -61,21 +61,28 @@ const state = {
   walletId: "",
   keyPair: null,
   wallet: null,
+  fundedTotal: DEFAULT_INITIAL_BALANCE,
   localNonceSeq: 1,
   activeAbortController: null,
+  activeReader: null,
+  lastArticleAuth: null,
   activeWireTab: "required",
   wireCapture: {
     required: null,
     signature: null,
     response: null,
-    raw: "Run an exact or upto request to capture raw HTTP wire headers.",
+    traceRows: [],
+    raw: "Unlock the article or start the live briefing to capture raw HTTP 402 wire headers.",
   },
-  busy: false,
+  exactBusy: false,
+  uptoBusy: false,
+  testsBusy: false,
 };
 
 const dom = {
   walletBalancePill: document.getElementById("wallet-balance-pill"),
   doStatusPill: document.getElementById("do-status-pill"),
+  metricStarting: document.getElementById("metric-starting"),
   metricBalance: document.getElementById("metric-balance"),
   metricBalanceUnits: document.getElementById("metric-balance-units"),
   metricSpent: document.getElementById("metric-spent"),
@@ -86,18 +93,27 @@ const dom = {
   topupBtn: document.getElementById("topup-btn"),
   resetWalletBtn: document.getElementById("reset-wallet-btn"),
 
+  // Card A — Single-Article Paywall
   exactStatusPill: document.getElementById("exact-status-pill"),
   exactStep1: document.getElementById("exact-step-1"),
   exactStep2: document.getElementById("exact-step-2"),
   exactStep3: document.getElementById("exact-step-3"),
   runExactBtn: document.getElementById("run-exact-btn"),
   probe402OnlyBtn: document.getElementById("probe-402-only-btn"),
+  articleBodyStage: document.getElementById("article-body-stage"),
+  articleUnlockedContent: document.getElementById("article-unlocked-content"),
+  articleReceiptBanner: document.getElementById("article-receipt-banner"),
+  articleReceiptTitle: document.getElementById("article-receipt-title"),
+  articleReceiptMeta: document.getElementById("article-receipt-meta"),
+  articleIdempotentBadge: document.getElementById("article-idempotent-badge"),
+  articleRetryBtn: document.getElementById("article-retry-btn"),
+  articleRelockBtn: document.getElementById("article-relock-btn"),
   exactVerifyMs: document.getElementById("exact-verify-ms"),
   exactSettleMs: document.getElementById("exact-settle-ms"),
   exactTotalMs: document.getElementById("exact-total-ms"),
   exactOverheadPct: document.getElementById("exact-overhead-pct"),
-  exactOutput: document.getElementById("exact-output"),
 
+  // Card B — Live Metered Briefing
   uptoStatusPill: document.getElementById("upto-status-pill"),
   uptoChunks: document.getElementById("upto-chunks"),
   uptoCeiling: document.getElementById("upto-ceiling"),
@@ -105,12 +121,26 @@ const dom = {
   uptoAbortAfter: document.getElementById("upto-abort-after"),
   runUptoBtn: document.getElementById("run-upto-btn"),
   abortStreamBtn: document.getElementById("abort-stream-btn"),
+  meterRunningCharge: document.getElementById("meter-running-charge"),
+  meterTrail: document.getElementById("meter-trail"),
+  meterSectionsCount: document.getElementById("meter-sections-count"),
   meterSummary: document.getElementById("meter-summary"),
   meterRelease: document.getElementById("meter-release"),
   meterProgressbar: document.getElementById("meter-progressbar"),
   meterFill: document.getElementById("meter-fill"),
-  uptoOutput: document.getElementById("upto-output"),
+  briefingSettlementCard: document.getElementById("briefing-settlement-card"),
+  briefingReceiptHeading: document.getElementById("briefing-receipt-heading"),
+  briefingReceiptPill: document.getElementById("briefing-receipt-pill"),
+  briefingRcptUnits: document.getElementById("briefing-rcpt-units"),
+  briefingRcptCharged: document.getElementById("briefing-rcpt-charged"),
+  briefingRcptReleased: document.getElementById("briefing-rcpt-released"),
+  briefingRcptTx: document.getElementById("briefing-rcpt-tx"),
+  briefingRcptNote: document.getElementById("briefing-rcpt-note"),
+  briefingFeed: document.getElementById("briefing-feed"),
 
+  // Protocol & Ledger Drawer
+  inspectorDrawer: document.getElementById("protocol-inspector-drawer"),
+  drawerSummaryPill: document.getElementById("drawer-summary-pill"),
   runAllTestsBtn: document.getElementById("run-all-tests-btn"),
   test1Btn: document.getElementById("test-1-btn"),
   test2Btn: document.getElementById("test-2-btn"),
@@ -124,6 +154,7 @@ const dom = {
   latencyCompareTbody: document.getElementById("latency-compare-tbody"),
   attackOutput: document.getElementById("attack-output"),
 
+  wireTraceTbody: document.getElementById("wire-trace-tbody"),
   wireInspectorCode: document.getElementById("wire-inspector-code"),
   wireTabs: Array.from(document.querySelectorAll("[data-wire-tab]")),
   settlementCountPill: document.getElementById("settlement-count-pill"),
@@ -134,10 +165,11 @@ const dom = {
 function setPill(el, text, variant) {
   if (!el) return;
   el.textContent = text;
-  el.className = `pill pill-${variant}`;
+  el.className = `pill pill-${variant} tabular-nums`;
 }
 
 function setCode(el, text, lang = "auto") {
+  if (!el) return;
   highlightElement(el, text, lang);
 }
 
@@ -163,6 +195,48 @@ function formatUnits(n) {
   return `${Number(n).toLocaleString("en-US")} µUSDC`;
 }
 
+function shortenToken(str, keep = 26) {
+  if (!str || typeof str !== "string") return "(none)";
+  if (str.length <= keep) return str;
+  return `${str.slice(0, keep)}…`;
+}
+
+function renderWireTraceTable() {
+  if (!dom.wireTraceTbody) return;
+  const rows = state.wireCapture.traceRows || [];
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.textContent = "Unlock the article or run the live briefing above to populate signed HTTP 402 header traces.";
+    tr.append(td);
+    dom.wireTraceTbody.replaceChildren(tr);
+    return;
+  }
+
+  const trs = rows.map((entry) => {
+    const tr = document.createElement("tr");
+    const tdPhase = document.createElement("td");
+    tdPhase.textContent = entry.phase;
+
+    const tdHeader = document.createElement("td");
+    tdHeader.textContent = entry.header;
+
+    const tdStatus = document.createElement("td");
+    const pill = document.createElement("span");
+    pill.className = `pill pill-${entry.variant || "neutral"}`;
+    pill.textContent = entry.status;
+    tdStatus.append(pill);
+
+    const tdValue = document.createElement("td");
+    tdValue.textContent = entry.summary;
+
+    tr.append(tdPhase, tdHeader, tdStatus, tdValue);
+    return tr;
+  });
+  dom.wireTraceTbody.replaceChildren(...trs);
+}
+
 function renderWireInspector() {
   const tab = state.activeWireTab;
   for (const btn of dom.wireTabs) {
@@ -170,6 +244,7 @@ function renderWireInspector() {
     btn.classList.toggle("is-active", isSelected);
     btn.setAttribute("aria-selected", isSelected ? "true" : "false");
   }
+  renderWireTraceTable();
   if (tab === "raw") {
     setCode(dom.wireInspectorCode, state.wireCapture.raw || "No HTTP trace captured yet.", "wire");
     return;
@@ -188,24 +263,31 @@ function renderWireInspector() {
 
 function renderSnapshot(snapshot) {
   if (!snapshot) return;
+  let spentVal = 0;
   if (snapshot.wallet) {
     state.wallet = snapshot.wallet;
     const bal = Number(snapshot.wallet.balance);
     const spent = Number(snapshot.wallet.spentTotal);
+    spentVal = spent;
+    const funded = bal + spent;
+    if (funded >= DEFAULT_INITIAL_BALANCE) {
+      state.fundedTotal = funded;
+    }
     const nextCounter = Number(snapshot.wallet.nonceCounter);
     if (nextCounter > state.localNonceSeq) {
       state.localNonceSeq = nextCounter;
     }
 
-    if (dom.metricBalance) dom.metricBalance.textContent = formatUsd(bal, 6);
+    if (dom.metricStarting) dom.metricStarting.textContent = formatUsd(state.fundedTotal, 3);
+    if (dom.metricBalance) dom.metricBalance.textContent = formatUsd(bal, 4);
     if (dom.metricBalanceUnits) dom.metricBalanceUnits.textContent = formatUnits(bal);
-    if (dom.metricSpent) dom.metricSpent.textContent = formatUsd(spent, 6);
+    if (dom.metricSpent) dom.metricSpent.textContent = formatUsd(spent, 4);
     if (dom.metricSpentUnits) dom.metricSpentUnits.textContent = formatUnits(spent);
     if (dom.metricWalletId) dom.metricWalletId.textContent = snapshot.wallet.walletId;
     if (dom.metricNonceNext) dom.metricNonceNext.textContent = `Next nonce: #${state.localNonceSeq}`;
     if (dom.metricThumbprint) {
-      dom.metricThumbprint.textContent = `${snapshot.wallet.thumbprint.slice(0, 18)}…`;
-      dom.metricThumbprint.title = snapshot.wallet.thumbprint;
+      dom.metricThumbprint.textContent = `jwk:${snapshot.wallet.thumbprint.slice(0, 12)}…`;
+      dom.metricThumbprint.title = `RFC 7638 SHA-256 Thumbprint: ${snapshot.wallet.thumbprint}`;
     }
     setPill(
       dom.walletBalancePill,
@@ -217,13 +299,20 @@ function renderSnapshot(snapshot) {
 
   const settlements = Array.isArray(snapshot.settlements) ? snapshot.settlements : [];
   setPill(dom.settlementCountPill, `${settlements.length} settled`, settlements.length > 0 ? "ok" : "neutral");
+  setPill(
+    dom.drawerSummaryPill,
+    settlements.length > 0
+      ? `${settlements.length} settled · ${formatUsd(spentVal, 4)} spent`
+      : "0 settled · Wire & 409 Tests",
+    settlements.length > 0 ? "ok" : "neutral"
+  );
 
   if (dom.settlementsTbody) {
     if (settlements.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
       td.colSpan = 6;
-      td.textContent = "No settlements committed yet. Run an exact or upto request above.";
+      td.textContent = "No settlements committed yet. Unlock the article or start the live briefing above.";
       tr.append(td);
       dom.settlementsTbody.replaceChildren(tr);
     } else {
@@ -232,7 +321,7 @@ function renderSnapshot(snapshot) {
 
         const tdTx = document.createElement("td");
         tdTx.textContent = `${row.txId}\n${row.nonce}`;
-        tdTx.style.whiteSpace = "pre-line";
+        tdTx.className = "cell-multiline";
 
         const tdScheme = document.createElement("td");
         tdScheme.textContent = row.scheme;
@@ -312,6 +401,7 @@ async function initSessionWallet(resetExisting = false) {
     state.keyPair = await generatePayerKeyPair();
     state.walletId = `wallet_${state.keyPair.thumbprint.slice(0, 10)}`;
     state.localNonceSeq = 1;
+    state.fundedTotal = DEFAULT_INITIAL_BALANCE;
   }
 
   const endpoint = resetExisting ? "/api/wallet/reset" : "/api/wallet/init";
@@ -347,6 +437,9 @@ async function topUpWallet(addAmount = DEFAULT_INITIAL_BALANCE) {
   return data;
 }
 
+/* =========================================================
+   CARD A — SINGLE-ARTICLE PAYWALL (exact $0.001)
+   ========================================================= */
 function setExactSteps(s1, s2, s3) {
   const apply = (el, cls) => {
     if (!el) return;
@@ -357,157 +450,449 @@ function setExactSteps(s1, s2, s3) {
   apply(dom.exactStep3, s3);
 }
 
+function lockArticleView() {
+  state.lastArticleAuth = null;
+  if (dom.articleBodyStage) {
+    dom.articleBodyStage.classList.remove("is-unlocked");
+    dom.articleBodyStage.classList.add("is-locked");
+  }
+  if (dom.articleUnlockedContent) {
+    dom.articleUnlockedContent.hidden = true;
+    dom.articleUnlockedContent.replaceChildren();
+  }
+  if (dom.articleReceiptBanner) {
+    dom.articleReceiptBanner.hidden = true;
+  }
+  setExactSteps("", "", "");
+  setPill(dom.exactStatusPill, "Paywalled · $0.001 exact", "warn");
+  if (dom.exactVerifyMs) dom.exactVerifyMs.textContent = "—";
+  if (dom.exactSettleMs) dom.exactSettleMs.textContent = "—";
+  if (dom.exactTotalMs) dom.exactTotalMs.textContent = "—";
+  if (dom.exactOverheadPct) dom.exactOverheadPct.textContent = "—";
+}
+
+function renderUnlockedArticle(article, receipt, isReplay = false) {
+  if (dom.articleUnlockedContent && article && Array.isArray(article.sections)) {
+    const nodes = article.sections.map((sec) => {
+      const wrap = document.createElement("section");
+      wrap.className = "article-section-block";
+
+      const h4 = document.createElement("h4");
+      h4.textContent = sec.heading;
+
+      const p = document.createElement("p");
+      p.textContent = sec.text;
+
+      wrap.append(h4, p);
+      return wrap;
+    });
+    dom.articleUnlockedContent.replaceChildren(...nodes);
+    dom.articleUnlockedContent.hidden = false;
+  }
+
+  if (dom.articleBodyStage) {
+    dom.articleBodyStage.classList.remove("is-locked");
+    dom.articleBodyStage.classList.add("is-unlocked");
+  }
+
+  if (dom.articleReceiptBanner && receipt) {
+    dom.articleReceiptBanner.hidden = false;
+    if (dom.articleReceiptTitle) {
+      dom.articleReceiptTitle.textContent = isReplay
+        ? `Reload Verified · $0.0000 Additional Debit (Cached ${formatUsd(receipt.settledAmount, 3)} Receipt)`
+        : `Unlocked for ${formatUsd(receipt.settledAmount, 3)} · Verified x402 Receipt`;
+    }
+    if (dom.articleReceiptMeta) {
+      dom.articleReceiptMeta.textContent = `Tx ${receipt.transaction} · Nonce ${receipt.nonce} · Remaining ${formatUsd(receipt.remainingBalance, 4)}`;
+    }
+    setPill(
+      dom.articleIdempotentBadge,
+      isReplay ? "Verified: $0 Extra Debit" : "Idempotent Retry Safe",
+      "ok"
+    );
+  }
+}
+
 async function probeRaw402() {
-  setExactSteps("is-active", "", "");
-  setPill(dom.exactStatusPill, "Probing 402…", "warn");
-  const t0 = performance.now();
-  const res = await fetch(sessionUrl("/api/paid/article"), { cache: "no-store" });
-  const elapsed = Math.round((performance.now() - t0) * 10) / 10;
-  const rawHeader = res.headers.get(HEADER_PAYMENT_REQUIRED);
-  const decoded = decodeX402Header(rawHeader);
-  const body = await res.json();
+  if (state.exactBusy) return;
+  state.exactBusy = true;
+  try {
+    setExactSteps("is-active", "", "");
+    setPill(dom.exactStatusPill, "Probing HTTP 402…", "warn");
+    const t0 = performance.now();
+    const res = await fetch(sessionUrl("/api/paid/article"), { cache: "no-store" });
+    const elapsed = Math.round((performance.now() - t0) * 10) / 10;
+    const rawHeader = res.headers.get(HEADER_PAYMENT_REQUIRED);
+    const decoded = decodeX402Header(rawHeader);
+    await res.json();
 
-  state.wireCapture.required = decoded;
-  state.wireCapture.signature = null;
-  state.wireCapture.response = null;
-  state.wireCapture.raw = [
-    `GET /api/paid/article?session=${state.sessionId}`,
-    `HTTP/2 ${res.status} (${elapsed} ms)`,
-    `PAYMENT-REQUIRED: ${rawHeader || "(missing)"}`,
-    `X-X402-Scheme: ${res.headers.get("X-X402-Scheme") || ""}`,
-    `X-X402-Price: ${res.headers.get("X-X402-Price") || ""}`,
-  ].join("\n");
-  state.activeWireTab = "required";
-  renderWireInspector();
-
-  setExactSteps("is-done", "", "");
-  setPill(dom.exactStatusPill, `HTTP ${res.status} Challenge`, "warn");
-  setCode(dom.exactOutput, JSON.stringify({ status: res.status, elapsedMs: elapsed, challenge: decoded || body }, null, 2), "json");
-  await refreshLedgerState();
-}
-
-async function runExactFlow() {
-  if (!state.keyPair) await initSessionWallet(false);
-  setExactSteps("is-active", "", "");
-  setPill(dom.exactStatusPill, "Step 1: 402 Challenge…", "warn");
-
-  const challengeRes = await fetch(sessionUrl("/api/paid/article"), { cache: "no-store" });
-  const requiredHeader = challengeRes.headers.get(HEADER_PAYMENT_REQUIRED);
-  const challenge = decodeX402Header(requiredHeader);
-  if (challengeRes.status !== 402 || !challenge || !Array.isArray(challenge.accepts) || challenge.accepts.length === 0) {
-    setExactSteps("is-error", "", "");
-    setPill(dom.exactStatusPill, `Unexpected HTTP ${challengeRes.status}`, "danger");
-    return;
-  }
-  const accept = challenge.accepts[0];
-  setExactSteps("is-done", "is-active", "");
-  setPill(dom.exactStatusPill, "Step 2: Signing P-256…", "warn");
-
-  const nonce = nextNonce("exact");
-  const idemKey = `idem-${nonce}`;
-  const sigStart = performance.now();
-  const signaturePayload = await signPaymentAuthorization({
-    privateKey: state.keyPair.privateKey,
-    publicKeyJwk: state.keyPair.publicKeyJwk,
-    scheme: "exact",
-    network: accept.network,
-    asset: accept.asset,
-    payer: state.walletId,
-    payTo: accept.payTo,
-    resource: "/api/paid/article",
-    maxAmount: accept.amount,
-    nonce,
-  });
-  const clientSignMs = Math.round((performance.now() - sigStart) * 100) / 100;
-  const encodedSig = encodeX402Header(signaturePayload);
-
-  setExactSteps("is-done", "is-done", "is-active");
-  setPill(dom.exactStatusPill, "Step 3: Settling…", "warn");
-
-  const paidStart = performance.now();
-  const paidRes = await fetch(sessionUrl("/api/paid/article"), {
-    headers: {
-      [HEADER_PAYMENT_SIGNATURE]: encodedSig,
-      "Idempotency-Key": idemKey,
-    },
-    cache: "no-store",
-  });
-  const clientRttMs = Math.round((performance.now() - paidStart) * 100) / 100;
-  const responseHeader = paidRes.headers.get(HEADER_PAYMENT_RESPONSE);
-  const decodedResponse = decodeX402Header(responseHeader);
-  const paidBody = await paidRes.json();
-
-  state.wireCapture.required = challenge;
-  state.wireCapture.signature = signaturePayload;
-  state.wireCapture.response = decodedResponse || paidBody;
-  state.wireCapture.raw = [
-    `# Step 1: Unpaid Request -> 402 Challenge`,
-    `GET /api/paid/article -> HTTP ${challengeRes.status}`,
-    `PAYMENT-REQUIRED: ${requiredHeader}`,
-    ``,
-    `# Step 2: Signed Retry (client P-256 sign: ${clientSignMs} ms)`,
-    `GET /api/paid/article`,
-    `Idempotency-Key: ${idemKey}`,
-    `PAYMENT-SIGNATURE: ${encodedSig}`,
-    ``,
-    `# Step 3: Settled Response (client RTT: ${clientRttMs} ms)`,
-    `HTTP ${paidRes.status}`,
-    `PAYMENT-RESPONSE: ${responseHeader || "(none)"}`,
-    `X-X402-Verify-Ms: ${paidRes.headers.get("X-X402-Verify-Ms") || "—"}`,
-    `X-X402-Settle-Ms: ${paidRes.headers.get("X-X402-Settle-Ms") || "—"}`,
-    `X-X402-Idempotent-Replay: ${paidRes.headers.get("X-X402-Idempotent-Replay") || "false"}`,
-  ].join("\n");
-  state.activeWireTab = "response";
-  renderWireInspector();
-
-  if (paidRes.ok && paidBody.receipt) {
-    setExactSteps("is-done", "is-done", "is-done");
-    setPill(dom.exactStatusPill, `200 Settled (${formatUsd(paidBody.receipt.settledAmount, 3)})`, "ok");
-    if (dom.exactVerifyMs) dom.exactVerifyMs.textContent = `${paidBody.telemetry.verifyMs} ms`;
-    if (dom.exactSettleMs) dom.exactSettleMs.textContent = `${paidBody.telemetry.settleMs} ms`;
-    if (dom.exactTotalMs) dom.exactTotalMs.textContent = `${clientRttMs} ms`;
-    if (dom.exactOverheadPct) dom.exactOverheadPct.textContent = `${paidBody.telemetry.paymentOverheadPct}%`;
-  } else {
-    setExactSteps("is-done", "is-done", "is-error");
-    setPill(dom.exactStatusPill, `HTTP ${paidRes.status} ${paidBody.code || "Rejected"}`, "danger");
-  }
-
-  setCode(
-    dom.exactOutput,
-    JSON.stringify(
+    state.wireCapture.required = decoded;
+    state.wireCapture.signature = null;
+    state.wireCapture.response = null;
+    state.wireCapture.traceRows = [
       {
-        httpStatus: paidRes.status,
-        clientSignMs,
-        clientRttMs,
-        receipt: decodedResponse,
-        articleTitle: paidBody.article ? paidBody.article.title : undefined,
-        error: paidBody.error,
+        phase: "1. Unpaid GET",
+        header: "PAYMENT-REQUIRED",
+        status: `HTTP ${res.status} · exact`,
+        variant: "warn",
+        summary: `Price $0.001 (1,000 µUSDC) · base64=${shortenToken(rawHeader || "", 28)}`,
       },
-      null,
-      2
-    ),
-    "json"
-  );
-  await refreshLedgerState();
+    ];
+    state.wireCapture.raw = [
+      `GET /api/paid/article?session=${state.sessionId}`,
+      `HTTP/2 ${res.status} (${elapsed} ms)`,
+      `PAYMENT-REQUIRED: ${rawHeader || "(missing)"}`,
+      `X-X402-Scheme: ${res.headers.get("X-X402-Scheme") || ""}`,
+      `X-X402-Price: ${res.headers.get("X-X402-Price") || ""}`,
+    ].join("\n");
+    state.activeWireTab = "required";
+    renderWireInspector();
+
+    setExactSteps("is-done", "", "");
+    setPill(dom.exactStatusPill, `HTTP 402 Challenge (${elapsed} ms)`, "warn");
+    if (dom.inspectorDrawer) {
+      dom.inspectorDrawer.open = true;
+    }
+    await refreshLedgerState();
+  } finally {
+    state.exactBusy = false;
+  }
 }
 
-function updateUptoMeter(accrued, ceiling, delivered, requested, labelOverride) {
+async function runExactArticleUnlock() {
+  if (state.exactBusy) return;
+  state.exactBusy = true;
+  if (dom.runExactBtn) dom.runExactBtn.disabled = true;
+
+  try {
+    if (!state.keyPair) await initSessionWallet(false);
+    setExactSteps("is-active", "", "");
+    setPill(dom.exactStatusPill, "Step 1: 402 Challenge…", "warn");
+
+    const challengeRes = await fetch(sessionUrl("/api/paid/article"), { cache: "no-store" });
+    const requiredHeader = challengeRes.headers.get(HEADER_PAYMENT_REQUIRED);
+    const challenge = decodeX402Header(requiredHeader);
+    if (challengeRes.status !== 402 || !challenge || !Array.isArray(challenge.accepts) || challenge.accepts.length === 0) {
+      setExactSteps("is-error", "", "");
+      setPill(dom.exactStatusPill, `Unexpected HTTP ${challengeRes.status}`, "danger");
+      return;
+    }
+    const accept = challenge.accepts[0];
+    setExactSteps("is-done", "is-active", "");
+    setPill(dom.exactStatusPill, "Step 2: Signing P-256…", "warn");
+
+    const nonce = nextNonce("article");
+    const idemKey = `idem-${nonce}`;
+    const sigStart = performance.now();
+    const signaturePayload = await signPaymentAuthorization({
+      privateKey: state.keyPair.privateKey,
+      publicKeyJwk: state.keyPair.publicKeyJwk,
+      scheme: "exact",
+      network: accept.network,
+      asset: accept.asset,
+      payer: state.walletId,
+      payTo: accept.payTo,
+      resource: "/api/paid/article",
+      maxAmount: accept.amount,
+      nonce,
+    });
+    const clientSignMs = Math.round((performance.now() - sigStart) * 100) / 100;
+    const encodedSig = encodeX402Header(signaturePayload);
+
+    setExactSteps("is-done", "is-done", "is-active");
+    setPill(dom.exactStatusPill, "Step 3: Settling $0.001…", "warn");
+
+    const paidStart = performance.now();
+    const paidRes = await fetch(sessionUrl("/api/paid/article"), {
+      headers: {
+        [HEADER_PAYMENT_SIGNATURE]: encodedSig,
+        "Idempotency-Key": idemKey,
+      },
+      cache: "no-store",
+    });
+    const clientRttMs = Math.round((performance.now() - paidStart) * 100) / 100;
+    const responseHeader = paidRes.headers.get(HEADER_PAYMENT_RESPONSE);
+    const decodedResponse = decodeX402Header(responseHeader);
+    const paidBody = await paidRes.json();
+
+    state.wireCapture.required = challenge;
+    state.wireCapture.signature = signaturePayload;
+    state.wireCapture.response = decodedResponse || paidBody;
+    state.wireCapture.traceRows = [
+      {
+        phase: "1. Challenge",
+        header: "PAYMENT-REQUIRED",
+        status: `HTTP ${challengeRes.status} · exact`,
+        variant: "warn",
+        summary: `${formatUsd(accept.amount, 3)} (${accept.amount} µUSDC) · base64=${shortenToken(requiredHeader || "", 24)}`,
+      },
+      {
+        phase: "2. P-256 Sign",
+        header: "PAYMENT-SIGNATURE",
+        status: `ECDSA P-256 (${clientSignMs} ms)`,
+        variant: "neutral",
+        summary: `nonce=${nonce} · Idempotency-Key=${idemKey} · sig=${shortenToken(encodedSig, 22)}`,
+      },
+      {
+        phase: "3. Settlement",
+        header: "PAYMENT-RESPONSE",
+        status: paidRes.ok ? `HTTP 200 · settled` : `HTTP ${paidRes.status} · ${paidBody.code || "rejected"}`,
+        variant: paidRes.ok ? "ok" : "danger",
+        summary: paidRes.ok && paidBody.receipt
+          ? `tx=${paidBody.receipt.transaction} · settled=${formatUsd(paidBody.receipt.settledAmount, 3)} · hdr=${shortenToken(responseHeader || "", 20)}`
+          : `${paidBody.code || "ERROR"}: ${paidBody.error || "Payment rejected"}`,
+      },
+    ];
+    state.wireCapture.raw = [
+      `# Step 1: Unpaid Request -> 402 Challenge`,
+      `GET /api/paid/article -> HTTP ${challengeRes.status}`,
+      `PAYMENT-REQUIRED: ${requiredHeader}`,
+      ``,
+      `# Step 2: Signed Retry (browser P-256 sign: ${clientSignMs} ms)`,
+      `GET /api/paid/article`,
+      `Idempotency-Key: ${idemKey}`,
+      `PAYMENT-SIGNATURE: ${encodedSig}`,
+      ``,
+      `# Step 3: Settled Response (client RTT: ${clientRttMs} ms)`,
+      `HTTP ${paidRes.status}`,
+      `PAYMENT-RESPONSE: ${responseHeader || "(none)"}`,
+      `X-X402-Verify-Ms: ${paidRes.headers.get("X-X402-Verify-Ms") || "—"}`,
+      `X-X402-Settle-Ms: ${paidRes.headers.get("X-X402-Settle-Ms") || "—"}`,
+      `X-X402-Idempotent-Replay: ${paidRes.headers.get("X-X402-Idempotent-Replay") || "false"}`,
+    ].join("\n");
+    state.activeWireTab = "response";
+    renderWireInspector();
+
+    if (paidRes.ok && paidBody.receipt) {
+      state.lastArticleAuth = { encodedSig, idemKey, nonce };
+      setExactSteps("is-done", "is-done", "is-done");
+      setPill(dom.exactStatusPill, `Unlocked · Paid ${formatUsd(paidBody.receipt.settledAmount, 3)}`, "ok");
+      if (dom.exactVerifyMs) dom.exactVerifyMs.textContent = `${paidBody.telemetry.verifyMs} ms`;
+      if (dom.exactSettleMs) dom.exactSettleMs.textContent = `${paidBody.telemetry.settleMs} ms`;
+      if (dom.exactTotalMs) dom.exactTotalMs.textContent = `${clientRttMs} ms`;
+      if (dom.exactOverheadPct) dom.exactOverheadPct.textContent = `${paidBody.telemetry.paymentOverheadPct}%`;
+      renderUnlockedArticle(paidBody.article, paidBody.receipt, false);
+    } else {
+      setExactSteps("is-done", "is-done", "is-error");
+      setPill(dom.exactStatusPill, `HTTP ${paidRes.status} ${paidBody.code || "Rejected"}`, "danger");
+    }
+
+    await refreshLedgerState();
+  } finally {
+    state.exactBusy = false;
+    if (dom.runExactBtn) dom.runExactBtn.disabled = false;
+  }
+}
+
+async function runArticleIdempotentReload() {
+  if (state.exactBusy || !state.lastArticleAuth) return;
+  state.exactBusy = true;
+  if (dom.articleRetryBtn) dom.articleRetryBtn.disabled = true;
+  try {
+    const { encodedSig, idemKey, nonce } = state.lastArticleAuth;
+    const t0 = performance.now();
+    const retryRes = await fetch(sessionUrl("/api/paid/article"), {
+      headers: {
+        [HEADER_PAYMENT_SIGNATURE]: encodedSig,
+        "Idempotency-Key": idemKey,
+      },
+      cache: "no-store",
+    });
+    const rttMs = Math.round((performance.now() - t0) * 100) / 100;
+    const responseHeader = retryRes.headers.get(HEADER_PAYMENT_RESPONSE);
+    const decodedResponse = decodeX402Header(responseHeader);
+    const body = await retryRes.json();
+
+    if (retryRes.ok && body.receipt) {
+      renderUnlockedArticle(body.article, body.receipt, Boolean(body.idempotentReplay));
+      setPill(dom.exactStatusPill, "200 Cached · $0 Extra Debit", "ok");
+      if (dom.exactVerifyMs) dom.exactVerifyMs.textContent = `${body.telemetry.verifyMs} ms`;
+      if (dom.exactSettleMs) dom.exactSettleMs.textContent = "0 ms (cache)";
+      if (dom.exactTotalMs) dom.exactTotalMs.textContent = `${rttMs} ms`;
+
+      state.wireCapture.response = decodedResponse || body.receipt;
+      state.wireCapture.traceRows = [
+        {
+          phase: "Idempotent Reload",
+          header: "PAYMENT-SIGNATURE + Idempotency-Key",
+          status: `HTTP 200 · replay=${String(body.idempotentReplay)}`,
+          variant: "ok",
+          summary: `nonce=${nonce} · key=${idemKey} · tx=${body.receipt.transaction} · 0 additional debit`,
+        },
+      ];
+      state.wireCapture.raw = [
+        `# Idempotent Reload (same PAYMENT-SIGNATURE + Idempotency-Key)`,
+        `GET /api/paid/article`,
+        `Idempotency-Key: ${idemKey}`,
+        `HTTP ${retryRes.status} (${rttMs} ms)`,
+        `X-X402-Idempotent-Replay: ${retryRes.headers.get("X-X402-Idempotent-Replay") || "true"}`,
+        `PAYMENT-RESPONSE: ${responseHeader || "(none)"}`,
+      ].join("\n");
+      state.activeWireTab = "response";
+      renderWireInspector();
+    }
+    await refreshLedgerState();
+  } finally {
+    state.exactBusy = false;
+    if (dom.articleRetryBtn) dom.articleRetryBtn.disabled = false;
+  }
+}
+
+/* =========================================================
+   CARD B — LIVE METERED BRIEFING (upto $0.0005 / section SSE)
+   ========================================================= */
+function resetBriefingView() {
+  const requestedChunks = Number(dom.uptoChunks ? dom.uptoChunks.value : 8) || 8;
+  const ceiling = Number(dom.uptoCeiling ? dom.uptoCeiling.value : 10000) || 10000;
+  if (dom.meterRunningCharge) dom.meterRunningCharge.textContent = "$0.0000";
+  if (dom.meterTrail) dom.meterTrail.textContent = "$0.0005 / section";
+  setPill(dom.meterSectionsCount, `0 / ${requestedChunks} sections`, "neutral");
+  if (dom.meterRelease) dom.meterRelease.textContent = `Ceiling unused: ${formatUsd(ceiling, 4)}`;
+  if (dom.meterFill) dom.meterFill.style.inlineSize = "0%";
+  if (dom.meterProgressbar) dom.meterProgressbar.setAttribute("aria-valuenow", "0");
+  if (dom.meterSummary) {
+    dom.meterSummary.textContent = `Authorize up to ${formatUsd(ceiling, 4)} ceiling — nothing is debited until the stream ends or you stop early.`;
+  }
+  if (dom.briefingSettlementCard) {
+    dom.briefingSettlementCard.hidden = true;
+    dom.briefingSettlementCard.classList.remove("is-partial");
+  }
+  if (dom.briefingFeed) {
+    const placeholder = document.createElement("div");
+    placeholder.className = "briefing-placeholder";
+    placeholder.textContent =
+      "Click Start Live Briefing to authorize a signed ceiling over HTTP 402 and watch live market sections stream in at $0.0005 each. Click Stop Reading Early & Settle Only What Arrived at any moment to verify partial settlement.";
+    dom.briefingFeed.replaceChildren(placeholder);
+  }
+  setPill(dom.uptoStatusPill, "Ready · $0.0005 / section", "neutral");
+}
+
+function updateBriefingMeter(accrued, ceiling, delivered, requested, trailList, summaryOverride) {
   const pct = ceiling > 0 ? Math.min(100, Math.round((accrued / ceiling) * 100)) : 0;
   const released = Math.max(0, ceiling - accrued);
+  if (dom.meterRunningCharge) dom.meterRunningCharge.textContent = formatUsd(accrued, 4);
+  if (dom.meterTrail) {
+    if (trailList && trailList.length > 0) {
+      dom.meterTrail.textContent = trailList.slice(-4).join(" → ");
+    } else {
+      dom.meterTrail.textContent = "$0.0005 / section";
+    }
+  }
+  setPill(
+    dom.meterSectionsCount,
+    `${delivered} / ${requested} sections`,
+    delivered > 0 ? "ok" : "neutral"
+  );
   if (dom.meterFill) dom.meterFill.style.inlineSize = `${pct}%`;
   if (dom.meterProgressbar) dom.meterProgressbar.setAttribute("aria-valuenow", String(pct));
+  if (dom.meterRelease) {
+    dom.meterRelease.textContent = `Unspent ceiling: ${formatUsd(released, 4)}`;
+  }
   if (dom.meterSummary) {
     dom.meterSummary.textContent =
-      labelOverride ||
-      `Delivered ${delivered}/${requested} chunks · ${formatUsd(accrued, 4)} / ${formatUsd(ceiling, 4)} ceiling (${pct}%)`;
-  }
-  if (dom.meterRelease) {
-    dom.meterRelease.textContent = `Unspent released: ${formatUsd(released, 4)}`;
+      summaryOverride ||
+      `Accrued ${formatUsd(accrued, 4)} of ${formatUsd(ceiling, 4)} ceiling (${pct}%) — debit commits only when stream closes.`;
   }
 }
 
-async function runUptoStream() {
-  if (!state.keyPair) await initSessionWallet(false);
+function appendBriefingSectionCard(payload) {
+  if (!dom.briefingFeed) return;
+  const card = document.createElement("article");
+  card.className = "briefing-item";
+
+  const head = document.createElement("div");
+  head.className = "briefing-item-head";
+
+  const desk = document.createElement("span");
+  desk.className = "briefing-item-desk";
+  desk.textContent = `#${payload.index} · ${payload.desk || "Market Desk"}`;
+
+  const badges = document.createElement("div");
+  badges.className = "briefing-item-badges";
+
+  if (payload.metric) {
+    const metricChip = document.createElement("span");
+    metricChip.className = "briefing-metric-chip tabular-nums";
+    metricChip.textContent = payload.metric;
+    badges.append(metricChip);
+  }
+
+  const costChip = document.createElement("span");
+  costChip.className = "briefing-cost-chip tabular-nums";
+  costChip.textContent = `+${formatUsd(payload.unitAmount, 4)} (${formatUsd(payload.accruedAmount, 4)})`;
+  badges.append(costChip);
+
+  head.append(desk, badges);
+
+  const title = document.createElement("h4");
+  title.className = "briefing-item-title";
+  title.textContent = payload.sectionTitle || `Briefing Section ${payload.index}`;
+
+  const text = document.createElement("p");
+  text.className = "briefing-item-text";
+  text.textContent = payload.text;
+
+  card.append(head, title, text);
+  dom.briefingFeed.append(card);
+  dom.briefingFeed.scrollTop = dom.briefingFeed.scrollHeight;
+}
+
+function showBriefingSettlementReceipt(receipt, requestedChunks, reasonLabel) {
+  if (!dom.briefingSettlementCard || !receipt) return;
+  const settledAmt = Number(receipt.settledAmount);
+  const releasedAmt = Number(receipt.unspentCeilingReleased);
+  const isPartial = receipt.status === "settled_partial";
+
+  dom.briefingSettlementCard.hidden = false;
+  dom.briefingSettlementCard.classList.toggle("is-partial", isPartial);
+
+  if (dom.briefingReceiptHeading) {
+    dom.briefingReceiptHeading.textContent = isPartial
+      ? "Partial Settlement Receipt (Stopped Early)"
+      : "Terminal SSE Settlement Receipt";
+  }
+  setPill(
+    dom.briefingReceiptPill,
+    isPartial ? `Partial · ${formatUsd(settledAmt, 4)}` : `Settled · ${formatUsd(settledAmt, 4)}`,
+    isPartial ? "warn" : "ok"
+  );
+  if (dom.briefingRcptUnits) {
+    dom.briefingRcptUnits.textContent = `${receipt.deliveredUnits} / ${requestedChunks} sections`;
+  }
+  if (dom.briefingRcptCharged) {
+    dom.briefingRcptCharged.textContent = `${formatUsd(settledAmt, 4)} (${settledAmt.toLocaleString("en-US")} µUSDC)`;
+  }
+  if (dom.briefingRcptReleased) {
+    dom.briefingRcptReleased.textContent = `${formatUsd(releasedAmt, 4)} released`;
+  }
+  if (dom.briefingRcptTx) {
+    dom.briefingRcptTx.textContent = `${receipt.transaction}`;
+  }
+  if (dom.briefingRcptNote) {
+    dom.briefingRcptNote.textContent = `${reasonLabel} · Nonce ${receipt.nonce} committed in SQLite PaymentLedger · Remaining wallet balance ${formatUsd(receipt.remainingBalance, 4)}.`;
+  }
+}
+
+async function fetchReceiptWithRetry(nonce, attempts = 10) {
+  for (let i = 0; i < attempts; i += 1) {
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 90 + i * 45));
+    }
+    const res = await fetch(sessionUrl(`/api/receipt/${encodeURIComponent(nonce)}`), {
+      cache: "no-store",
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  }
+  return null;
+}
+
+async function runUptoBriefing() {
+  if (state.uptoBusy) return;
+  state.uptoBusy = true;
+  if (dom.runUptoBtn) dom.runUptoBtn.disabled = true;
+
   const requestedChunks = Number(dom.uptoChunks ? dom.uptoChunks.value : 8) || 8;
   const ceiling = Number(dom.uptoCeiling ? dom.uptoCeiling.value : 10000) || 10000;
   const abortEnabled = Boolean(dom.uptoAbortToggle && dom.uptoAbortToggle.checked);
@@ -515,60 +900,67 @@ async function runUptoStream() {
     ? Math.max(1, Math.min(requestedChunks - 1, Number(dom.uptoAbortAfter ? dom.uptoAbortAfter.value : 3) || 3))
     : 0;
 
-  setPill(dom.uptoStatusPill, "402 Challenge…", "warn");
-  updateUptoMeter(0, ceiling, 0, requestedChunks, "Requesting HTTP 402 upto challenge…");
-
-  const challengeRes = await fetch(sessionUrl("/api/paid/stream", { chunks: requestedChunks }), { cache: "no-store" });
-  const requiredHeader = challengeRes.headers.get(HEADER_PAYMENT_REQUIRED);
-  const challenge = decodeX402Header(requiredHeader);
-  if (challengeRes.status !== 402 || !challenge || !Array.isArray(challenge.accepts) || challenge.accepts.length === 0) {
-    setPill(dom.uptoStatusPill, `Unexpected HTTP ${challengeRes.status}`, "danger");
-    return;
-  }
-  const accept = challenge.accepts[0];
-  const nonce = nextNonce("upto");
-  const idemKey = `idem-${nonce}`;
-
-  const signaturePayload = await signPaymentAuthorization({
-    privateKey: state.keyPair.privateKey,
-    publicKeyJwk: state.keyPair.publicKeyJwk,
-    scheme: "upto",
-    network: accept.network,
-    asset: accept.asset,
-    payer: state.walletId,
-    payTo: accept.payTo,
-    resource: "/api/paid/stream",
-    maxAmount: ceiling,
-    nonce,
-  });
-  const encodedSig = encodeX402Header(signaturePayload);
-
-  state.wireCapture.required = challenge;
-  state.wireCapture.signature = signaturePayload;
-
-  const controller = new AbortController();
-  state.activeAbortController = controller;
-  if (dom.abortStreamBtn) dom.abortStreamBtn.disabled = false;
-  setPill(dom.uptoStatusPill, "Streaming SSE…", "warn");
-
-  const lines = [
-    `Authorized ceiling: ${formatUsd(ceiling, 4)} (${ceiling} µUSDC) | Unit price: ${formatUsd(UPTO_UNIT_PRICE, 4)}/chunk`,
-    abortAfterVal > 0
-      ? `Abort Mid-Stream active: stopping after chunk ${abortAfterVal} of ${requestedChunks}`
-      : `Streaming ${requestedChunks} chunks (click "Abort Active Stream Now" to cancel live)`,
-    "---",
-  ];
-  setCode(dom.uptoOutput, lines.join("\n"), "wire");
-
-  let delivered = 0;
+  let nonce = "";
+  let encodedSig = "";
+  let challenge = null;
+  let requiredHeader = "";
+  let signaturePayload = null;
   let finalSettlement = null;
   let abortedByUser = false;
+  const priceTrail = [];
 
   try {
+    if (!state.keyPair) await initSessionWallet(false);
+    if (dom.briefingSettlementCard) {
+      dom.briefingSettlementCard.hidden = true;
+      dom.briefingSettlementCard.classList.remove("is-partial");
+    }
+    if (dom.briefingFeed) dom.briefingFeed.replaceChildren();
+
+    setPill(dom.uptoStatusPill, "402 Ceiling Challenge…", "warn");
+    updateBriefingMeter(0, ceiling, 0, requestedChunks, [], "Requesting HTTP 402 upto pricing challenge…");
+
+    const challengeRes = await fetch(sessionUrl("/api/paid/stream", { chunks: requestedChunks }), {
+      cache: "no-store",
+    });
+    requiredHeader = challengeRes.headers.get(HEADER_PAYMENT_REQUIRED) || "";
+    challenge = decodeX402Header(requiredHeader);
+    if (challengeRes.status !== 402 || !challenge || !Array.isArray(challenge.accepts) || challenge.accepts.length === 0) {
+      setPill(dom.uptoStatusPill, `Unexpected HTTP ${challengeRes.status}`, "danger");
+      return;
+    }
+    const accept = challenge.accepts[0];
+    nonce = nextNonce("briefing");
+    const idemKey = `idem-${nonce}`;
+
+    signaturePayload = await signPaymentAuthorization({
+      privateKey: state.keyPair.privateKey,
+      publicKeyJwk: state.keyPair.publicKeyJwk,
+      scheme: "upto",
+      network: accept.network,
+      asset: accept.asset,
+      payer: state.walletId,
+      payTo: accept.payTo,
+      resource: "/api/paid/stream",
+      maxAmount: ceiling,
+      nonce,
+    });
+    encodedSig = encodeX402Header(signaturePayload);
+
+    state.wireCapture.required = challenge;
+    state.wireCapture.signature = signaturePayload;
+
+    const controller = new AbortController();
+    state.activeAbortController = controller;
+    if (dom.abortStreamBtn) dom.abortStreamBtn.disabled = false;
+    setPill(dom.uptoStatusPill, "Streaming Live SSE…", "warn");
+
     const streamUrl = sessionUrl("/api/paid/stream", {
       chunks: requestedChunks,
+      paceMs: 650,
       abortAfter: abortAfterVal > 0 ? abortAfterVal : undefined,
     });
+
     const res = await fetch(streamUrl, {
       headers: {
         [HEADER_PAYMENT_SIGNATURE]: encodedSig,
@@ -582,15 +974,37 @@ async function runUptoStream() {
     if (!res.ok) {
       const errBody = await res.json();
       setPill(dom.uptoStatusPill, `HTTP ${res.status} ${errBody.code || "Rejected"}`, "danger");
+      if (dom.briefingFeed) {
+        const errBox = document.createElement("div");
+        errBox.className = "briefing-placeholder";
+        errBox.textContent = `HTTP ${res.status} ${errBody.code || "REJECTED"}: ${errBody.error || "Top up wallet or lower spend ceiling."}`;
+        dom.briefingFeed.replaceChildren(errBox);
+      }
       state.wireCapture.response = errBody;
+      state.wireCapture.traceRows = [
+        {
+          phase: "1. Challenge",
+          header: "PAYMENT-REQUIRED",
+          status: "HTTP 402 · upto",
+          variant: "warn",
+          summary: `unit=$0.0005/section · ceiling=${formatUsd(ceiling, 4)}`,
+        },
+        {
+          phase: "2. Rejected",
+          header: "X-X402-Error",
+          status: `HTTP ${res.status} · ${errBody.code || "ERROR"}`,
+          variant: "danger",
+          summary: errBody.error || "Stream authorization rejected",
+        },
+      ];
       renderWireInspector();
-      setCode(dom.uptoOutput, JSON.stringify(errBody, null, 2), "json");
       await refreshLedgerState();
       return;
     }
 
     const reader = res.body ? res.body.getReader() : null;
     if (!reader) throw new Error("ReadableStream unavailable");
+    state.activeReader = reader;
     const decoder = new TextDecoder();
     let buffer = "";
 
@@ -609,29 +1023,33 @@ async function runUptoStream() {
         const payload = JSON.parse(dataMatch[1]);
 
         if (eventName === "chunk") {
-          delivered = payload.index;
-          updateUptoMeter(payload.accruedAmount, ceiling, delivered, requestedChunks);
-          lines.push(`[${payload.chunkId}] +${payload.unitAmount} µUSDC (accrued ${formatUsd(payload.accruedAmount, 4)}) — ${payload.text}`);
-          setCode(dom.uptoOutput, lines.join("\n"), "wire");
-        } else if (eventName === "aborted" || eventName === "ceiling_reached") {
-          lines.push(`[${eventName}] stopped at ${payload.deliveredUnits} chunks; unspent ceiling released: ${formatUsd(ceiling - payload.accruedAmount, 4)}`);
-          setCode(dom.uptoOutput, lines.join("\n"), "wire");
+          priceTrail.push(formatUsd(payload.accruedAmount, 4));
+          updateBriefingMeter(
+            payload.accruedAmount,
+            ceiling,
+            payload.index,
+            requestedChunks,
+            priceTrail
+          );
+          appendBriefingSectionCard(payload);
         } else if (eventName === "settlement") {
           finalSettlement = payload;
           const settledAmt = Number(payload.receipt.settledAmount);
-          const releasedAmt = Number(payload.receipt.unspentCeilingReleased);
-          updateUptoMeter(
+          const reasonMap = {
+            completed: "Completed all requested briefing sections via terminal SSE settlement frame",
+            aborted_mid_stream: "Stopped early via auto-stop; terminal SSE settlement charged strictly delivered sections",
+            ceiling_reached: "Reached signed spend ceiling; stream halted before exceeding authorized limit",
+          };
+          const reasonLabel = reasonMap[payload.terminationReason] || `Settled (${payload.terminationReason})`;
+          updateBriefingMeter(
             settledAmt,
             ceiling,
             payload.deliveredUnits,
             requestedChunks,
-            `Settled ${payload.deliveredUnits}/${requestedChunks} chunks: ${formatUsd(settledAmt, 4)} debited (of ${formatUsd(ceiling, 4)} ceiling)`
+            priceTrail,
+            `Settled ${payload.deliveredUnits}/${requestedChunks} sections for ${formatUsd(settledAmt, 4)} — ${formatUsd(payload.receipt.unspentCeilingReleased, 4)} unspent ceiling released.`
           );
-          lines.push("---");
-          lines.push(
-            `SETTLEMENT (${payload.terminationReason}): tx=${payload.receipt.transaction} settled=${settledAmt} µUSDC (${formatUsd(settledAmt, 4)}) released=${releasedAmt} µUSDC (${formatUsd(releasedAmt, 4)})`
-          );
-          setCode(dom.uptoOutput, lines.join("\n"), "wire");
+          showBriefingSettlementReceipt(payload.receipt, requestedChunks, reasonLabel);
           setPill(
             dom.uptoStatusPill,
             payload.receipt.status === "settled_partial"
@@ -645,48 +1063,74 @@ async function runUptoStream() {
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       abortedByUser = true;
-      lines.push("---");
-      lines.push("CLIENT ABORTED FETCH STREAM MID-FLIGHT. Querying /api/receipt/<nonce> to inspect partial DO settlement…");
-      setCode(dom.uptoOutput, lines.join("\n"), "wire");
-      await new Promise((r) => setTimeout(r, 120));
-      const receiptRes = await fetch(sessionUrl(`/api/receipt/${encodeURIComponent(nonce)}`), { cache: "no-store" });
-      if (receiptRes.ok) {
-        const receiptData = await receiptRes.json();
-        finalSettlement = { receipt: receiptData.receipt, terminationReason: "client_abort_controller" };
+      setPill(dom.uptoStatusPill, "Settling Delivered Sections…", "warn");
+      const receiptData = await fetchReceiptWithRetry(nonce, 12);
+      if (receiptData && receiptData.receipt) {
+        finalSettlement = { receipt: receiptData.receipt, terminationReason: "reader_stopped_early" };
         const settledAmt = Number(receiptData.receipt.settledAmount);
-        updateUptoMeter(
+        updateBriefingMeter(
           settledAmt,
           ceiling,
           receiptData.receipt.deliveredUnits,
           requestedChunks,
-          `Hard-aborted: DO settled ${receiptData.receipt.deliveredUnits} delivered chunks (${formatUsd(settledAmt, 4)})`
+          priceTrail,
+          `Stopped early: settled strictly ${receiptData.receipt.deliveredUnits}/${requestedChunks} delivered sections (${formatUsd(settledAmt, 4)}) and released ${formatUsd(receiptData.receipt.unspentCeilingReleased, 4)}.`
         );
-        lines.push(
-          `PARTIAL DO RECEIPT: tx=${receiptData.receipt.transaction} delivered=${receiptData.receipt.deliveredUnits} settled=${settledAmt} µUSDC (${formatUsd(settledAmt, 4)}) released=${receiptData.receipt.unspentCeilingReleased} µUSDC`
+        showBriefingSettlementReceipt(
+          receiptData.receipt,
+          requestedChunks,
+          "Reader stopped early; Worker closed stream and settled only delivered sections (fetched from /api/receipt/:nonce)"
         );
-        setCode(dom.uptoOutput, lines.join("\n"), "wire");
-        setPill(dom.uptoStatusPill, `Hard-Abort Partial ${formatUsd(settledAmt, 4)}`, "warn");
+        setPill(dom.uptoStatusPill, `Stopped Early · Paid ${formatUsd(settledAmt, 4)}`, "warn");
+      } else {
+        setPill(dom.uptoStatusPill, "Stream Stopped (Receipt Pending)", "warn");
       }
     } else {
       setPill(dom.uptoStatusPill, "Stream Error", "danger");
-      lines.push(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
-      setCode(dom.uptoOutput, lines.join("\n"), "wire");
     }
   } finally {
     state.activeAbortController = null;
+    state.activeReader = null;
+    state.uptoBusy = false;
     if (dom.abortStreamBtn) dom.abortStreamBtn.disabled = true;
+    if (dom.runUptoBtn) dom.runUptoBtn.disabled = false;
   }
 
   if (finalSettlement && finalSettlement.receipt) {
-    state.wireCapture.response = finalSettlement.receipt;
+    const r = finalSettlement.receipt;
+    const encodedReceipt = encodeX402Header(r);
+    state.wireCapture.response = r;
+    state.wireCapture.traceRows = [
+      {
+        phase: "1. Challenge",
+        header: "PAYMENT-REQUIRED",
+        status: "HTTP 402 · upto",
+        variant: "warn",
+        summary: `$0.0005/section · base64=${shortenToken(requiredHeader, 24)}`,
+      },
+      {
+        phase: "2. Ceiling Sign",
+        header: "PAYMENT-SIGNATURE",
+        status: `Ceiling ${formatUsd(ceiling, 4)}`,
+        variant: "neutral",
+        summary: `nonce=${nonce} · sig=${shortenToken(encodedSig, 22)}`,
+      },
+      {
+        phase: "3. Terminal Receipt",
+        header: abortedByUser ? "GET /api/receipt/:nonce" : "SSE event: settlement",
+        status: `${r.status} · ${formatUsd(r.settledAmount, 4)}`,
+        variant: r.status === "settled_partial" ? "warn" : "ok",
+        summary: `delivered=${r.deliveredUnits}/${requestedChunks} · released=${formatUsd(r.unspentCeilingReleased, 4)} · tx=${r.transaction}`,
+      },
+    ];
     state.wireCapture.raw = [
-      `GET /api/paid/stream?chunks=${requestedChunks}${abortAfterVal > 0 ? `&abortAfter=${abortAfterVal}` : ""}`,
+      `GET /api/paid/stream?chunks=${requestedChunks}&paceMs=650${abortAfterVal > 0 ? `&abortAfter=${abortAfterVal}` : ""}`,
       `PAYMENT-SIGNATURE: ${encodedSig}`,
-      `Result: ${finalSettlement.terminationReason || (abortedByUser ? "aborted" : "completed")}`,
-      `Authorized Ceiling: ${finalSettlement.receipt.authorizedAmount} µUSDC`,
-      `Actual Settled: ${finalSettlement.receipt.settledAmount} µUSDC`,
-      `Unspent Released: ${finalSettlement.receipt.unspentCeilingReleased} µUSDC`,
-      `PAYMENT-RESPONSE (via SSE terminal frame / /api/receipt): ${encodeX402Header(finalSettlement.receipt)}`,
+      `Result: ${finalSettlement.terminationReason || (abortedByUser ? "reader_stopped_early" : "completed")}`,
+      `Authorized Ceiling: ${r.authorizedAmount} µUSDC (${formatUsd(r.authorizedAmount, 4)})`,
+      `Actual Settled: ${r.settledAmount} µUSDC (${formatUsd(r.settledAmount, 4)})`,
+      `Unspent Released: ${r.unspentCeilingReleased} µUSDC (${formatUsd(r.unspentCeilingReleased, 4)})`,
+      `PAYMENT-RESPONSE (terminal SSE / /api/receipt): ${encodedReceipt}`,
     ].join("\n");
     state.activeWireTab = "response";
     renderWireInspector();
@@ -695,6 +1139,9 @@ async function runUptoStream() {
   await refreshLedgerState();
 }
 
+/* =========================================================
+   DRAWER: 4 REPLAY, GUARD & LATENCY BENCHMARK TESTS
+   ========================================================= */
 async function ensureBalanceForTest(minRequired) {
   if (!state.keyPair) await initSessionWallet(false);
   const snap = await refreshLedgerState();
@@ -798,7 +1245,6 @@ async function runTest2DoubleSpendReplay() {
   const snapBeforeAttack = await refreshLedgerState();
   const balBeforeAttack = Number(snapBeforeAttack.wallet.balance);
 
-  // Attack A: Replay spent nonce on same resource with DIFFERENT Idempotency-Key
   const attackARes = await fetch(sessionUrl("/api/paid/article"), {
     headers: {
       [HEADER_PAYMENT_SIGNATURE]: encodeX402Header(originalSig),
@@ -808,7 +1254,6 @@ async function runTest2DoubleSpendReplay() {
   });
   const attackABody = await attackARes.json();
 
-  // Attack B: Re-sign the exact same spent nonce for a DIFFERENT resource (/api/paid/stream)
   const crossResourceSig = await signPaymentAuthorization({
     privateKey: state.keyPair.privateKey,
     publicKeyJwk: state.keyPair.publicKeyJwk,
@@ -865,7 +1310,6 @@ async function runTest3InsufficientAndUnderAuthorized() {
   const snapBefore = await refreshLedgerState();
   const balBefore = Number(snapBefore.wallet.balance);
 
-  // Probe A: Under-authorized exact amount (500 < 1000)
   const underNonce = nextNonce("under-auth");
   const underSig = await signPaymentAuthorization({
     privateKey: state.keyPair.privateKey,
@@ -882,7 +1326,6 @@ async function runTest3InsufficientAndUnderAuthorized() {
   });
   const underBody = await underRes.json();
 
-  // Probe B: Ceiling higher than current wallet balance
   const overBalNonce = nextNonce("over-bal");
   const overBalAmount = balBefore + 25000;
   const overBalSig = await signPaymentAuthorization({
@@ -1052,9 +1495,9 @@ async function runTest4VerifyLatencyComparison() {
   return passed;
 }
 
-async function runWithGuard(fn) {
-  if (state.busy) return;
-  state.busy = true;
+async function runTestsWithGuard(fn) {
+  if (state.testsBusy) return;
+  state.testsBusy = true;
   try {
     await fn();
   } catch (err) {
@@ -1064,38 +1507,54 @@ async function runWithGuard(fn) {
       "plain"
     );
   } finally {
-    state.busy = false;
+    state.testsBusy = false;
   }
 }
 
 function wireEvents() {
-  dom.topupBtn?.addEventListener("click", () => runWithGuard(() => topUpWallet(DEFAULT_INITIAL_BALANCE)));
+  dom.topupBtn?.addEventListener("click", () => runTestsWithGuard(() => topUpWallet(DEFAULT_INITIAL_BALANCE)));
   dom.resetWalletBtn?.addEventListener("click", () =>
-    runWithGuard(async () => {
+    runTestsWithGuard(async () => {
+      if (state.activeAbortController) {
+        state.activeAbortController.abort();
+      }
       await initSessionWallet(true);
-      setPill(dom.exactStatusPill, "Idle", "neutral");
-      setPill(dom.uptoStatusPill, "Idle", "neutral");
-      setExactSteps("", "", "");
+      lockArticleView();
+      resetBriefingView();
+      state.wireCapture.required = null;
+      state.wireCapture.signature = null;
+      state.wireCapture.response = null;
+      state.wireCapture.traceRows = [];
+      state.wireCapture.raw = "Wallet reset. Unlock the article or start the live briefing to capture new HTTP 402 headers.";
+      renderWireInspector();
     })
   );
 
-  dom.runExactBtn?.addEventListener("click", () => runWithGuard(runExactFlow));
-  dom.probe402OnlyBtn?.addEventListener("click", () => runWithGuard(probeRaw402));
+  dom.runExactBtn?.addEventListener("click", () => void runExactArticleUnlock());
+  dom.probe402OnlyBtn?.addEventListener("click", () => void probeRaw402());
+  dom.articleRetryBtn?.addEventListener("click", () => void runArticleIdempotentReload());
+  dom.articleRelockBtn?.addEventListener("click", () => lockArticleView());
 
-  dom.runUptoBtn?.addEventListener("click", () => runWithGuard(runUptoStream));
+  dom.runUptoBtn?.addEventListener("click", () => void runUptoBriefing());
   dom.abortStreamBtn?.addEventListener("click", () => {
     if (state.activeAbortController) {
       state.activeAbortController.abort();
     }
   });
+  dom.uptoChunks?.addEventListener("change", () => {
+    if (!state.uptoBusy) resetBriefingView();
+  });
+  dom.uptoCeiling?.addEventListener("change", () => {
+    if (!state.uptoBusy) resetBriefingView();
+  });
 
-  dom.test1Btn?.addEventListener("click", () => runWithGuard(runTest1IdempotentRetry));
-  dom.test2Btn?.addEventListener("click", () => runWithGuard(runTest2DoubleSpendReplay));
-  dom.test3Btn?.addEventListener("click", () => runWithGuard(runTest3InsufficientAndUnderAuthorized));
-  dom.test4Btn?.addEventListener("click", () => runWithGuard(runTest4VerifyLatencyComparison));
+  dom.test1Btn?.addEventListener("click", () => runTestsWithGuard(runTest1IdempotentRetry));
+  dom.test2Btn?.addEventListener("click", () => runTestsWithGuard(runTest2DoubleSpendReplay));
+  dom.test3Btn?.addEventListener("click", () => runTestsWithGuard(runTest3InsufficientAndUnderAuthorized));
+  dom.test4Btn?.addEventListener("click", () => runTestsWithGuard(runTest4VerifyLatencyComparison));
 
   dom.runAllTestsBtn?.addEventListener("click", () =>
-    runWithGuard(async () => {
+    runTestsWithGuard(async () => {
       await runTest1IdempotentRetry();
       await runTest2DoubleSpendReplay();
       await runTest3InsufficientAndUnderAuthorized();
@@ -1123,7 +1582,7 @@ async function boot() {
   } catch (err) {
     setPill(dom.walletBalancePill, "Wallet Offline", "danger");
     setCode(
-      dom.exactOutput,
+      dom.attackOutput,
       `Failed to connect to PaymentLedger DO: ${err instanceof Error ? err.message : String(err)}`,
       "plain"
     );

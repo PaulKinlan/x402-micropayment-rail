@@ -76,6 +76,7 @@ describe("Worker HTTP security headers, Wrangler config, DOM safety, and prose h
       /frame-ancestors 'self' https:\/\/aifoc\.us https:\/\/\*\.aifoc\.us http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/
     );
     assert.match(csp, /script-src 'self'/);
+    assert.equal(csp.includes("unsafe-inline"), false, "CSP must not contain 'unsafe-inline'");
     assert.equal(home.headers.get("X-Frame-Options"), null);
     assert.equal(home.headers.get("Cache-Control"), "no-cache");
     assert.equal(home.headers.get("X-Content-Type-Options"), "nosniff");
@@ -128,17 +129,29 @@ describe("Worker HTTP security headers, Wrangler config, DOM safety, and prose h
     for (const m of scripts) {
       assert.match(m[1], /\bsrc=/i, "Inline <script> without src is forbidden");
     }
-    // Zero on*= inline event handlers
+    // Zero on*= inline event handlers and zero inline style= attributes
     assert.equal(/\son[a-z]+\s*=/i.test(html), false, "Inline on*= attributes are forbidden");
+    assert.equal(/\sstyle\s*=/i.test(html), false, "Inline style= attributes are forbidden");
     // Every target="_blank" link has rel="noopener noreferrer"
     for (const m of html.matchAll(/<a\b[^>]*target="_blank"[^>]*>/gi)) {
       assert.match(m[0], /rel="noopener noreferrer"/i, `Missing rel="noopener noreferrer" on ${m[0]}`);
     }
 
+    // Signal Daily UI & collapsible glossary inside #live-demo
+    assert.match(html, /The Signal Daily/);
+    assert.match(html, /Why Cities Are Turning Rail Yards Into Data Micro-Grids/);
+    assert.match(html, /Stop Reading Early &amp; Settle Only What Arrived/);
+    assert.match(html, /id="live-demo"[\s\S]*?<details class="glossary-panel">[\s\S]*?<\/section>/);
+    assert.match(html, /Inspect HTTP 402 Wire Headers, Replay Attack \(409\) &amp; SQLite PaymentLedger/);
+
     // CSS checks
-    assert.match(css, /@container\s+arch-diagram/);
+    assert.match(css, /@container\s+arch-diagram\s*\(min-width:\s*960px\)/);
     assert.match(css, /#1c1a17/);
     assert.match(css, /\[data-embed="1"\]/);
+    assert.match(css, /th\s*\{[^}]*white-space:\s*nowrap/i);
+    assert.match(css, /\.table-wrap\b/);
+    assert.equal(/overflow-wrap:\s*anywhere/i.test(css), false, "overflow-wrap: anywhere is forbidden");
+    assert.equal(/word-break:\s*break-all/i.test(css), false, "word-break: break-all is forbidden");
 
     // Embed height observer in app.js
     assert.match(appJs, /aifocus:lab-height/);
@@ -163,10 +176,12 @@ describe("Worker HTTP security headers, Wrangler config, DOM safety, and prose h
     }
 
     // Zero anthropomorphism across visible copy & source files
+    const routerTs = fs.readFileSync(path.join(root, "src/router.ts"), "utf8");
     const bannedWords = /\b(thinks|believes|knows|understands|wants|learns|remembers|brain)\b/i;
     for (const [label, text] of [
       ["public/index.html", html],
       ["public/app.js", appJs],
+      ["src/router.ts", routerTs],
       ["README.md", readme],
     ]) {
       assert.equal(bannedWords.test(text), false, `Anthropomorphic word found in ${label}: ${text.match(bannedWords)?.[0]}`);

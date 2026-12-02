@@ -62,6 +62,7 @@ export interface PaymentLedgerStub {
 export interface RouterDeps {
   getLedger(sessionId: string): PaymentLedgerStub;
   fetchAsset(request: Request): Promise<Response>;
+  waitUntil?(promise: Promise<unknown>): void;
 }
 
 export const CSP_HEADER = [
@@ -80,24 +81,96 @@ export const CSP_HEADER = [
 const TEXT_ENCODER = new TextEncoder();
 const MAX_JSON_BODY_BYTES = 32768;
 
-const STREAM_SEGMENTS: readonly string[] = [
-  "Chunk 1: HTTP 402 challenge carries machine-readable pricing in PAYMENT-REQUIRED.",
-  "Chunk 2: Client signs a P-256 authorization bound to resource path, payTo, ceiling, and nonce.",
-  "Chunk 3: Facilitator /verify checks cryptographic signature and balance before headers flush.",
-  "Chunk 4: Under the upto scheme, no funds are debited while SSE frames are still in flight.",
-  "Chunk 5: Each delivered chunk increments metered usage by 500 atomic micro-units ($0.0005).",
-  "Chunk 6: If the caller disconnects or aborts early, remaining ceiling stays unspent.",
-  "Chunk 7: Durable Object transactionSync inserts the nonce primary key and debits exact usage.",
-  "Chunk 8: Because HTTP headers already flushed before chunk 1, final receipt travels in the terminal SSE frame.",
-  "Chunk 9: Replaying a settled nonce with a mismatched key or resource fails closed with 409.",
-  "Chunk 10: Matching Idempotency-Key + nonce returns the cached receipt without a second debit.",
-  "Chunk 11: Single-DO verification completes in sub-millisecond SQLite reads inside one isolate.",
-  "Chunk 12: External uncached RPC lookups add tens of milliseconds that dominate fast edge calls.",
+interface BriefingSection {
+  desk: string;
+  metric: string;
+  title: string;
+  text: string;
+}
+
+const BRIEFING_SECTIONS: readonly BriefingSection[] = [
+  {
+    desk: "Grid & Power",
+    metric: "ERCOT +410 MW",
+    title: "Texas Evening Ramp Tightens Ahead of Winter Cold Front",
+    text: "Battery storage dispatch covered 9.4% of ERCOT's 6 p.m. ramp yesterday as wind output dipped across West Texas corridors, lifting real-time settlement spreads by $18/MWh.",
+  },
+  {
+    desk: "Rail Micro-Grids",
+    metric: "11 mo build",
+    title: "Rotterdam Waalhaven Corridor Adds 4 MW Modular Edge Racks",
+    text: "Port Rail Authority energized Phase 2 of its traction-substation micro-grid, tying dark-fiber ducts directly into Amsterdam Internet Exchange metro rings at 1.8 ms RTT.",
+  },
+  {
+    desk: "Semiconductors",
+    metric: "19 wk lead",
+    title: "Packaging Capacity Expands at Osaka Substrate Plants",
+    text: "Two tier-one glass-core substrate lines completed qualification runs this week, easing advanced interposer lead times from 28 weeks to 19 weeks for Q2 system integrators.",
+  },
+  {
+    desk: "Subsea Fiber",
+    metric: "420 Tbps",
+    title: "Trans-Atlantic Express Pair Clears Final Repeater Tests",
+    text: "Marine survey vessels finished splice verification off Bude and Halifax, adding a 16-fiber-pair low-latency path scheduled for commercial cutover in early Q1.",
+  },
+  {
+    desk: "Edge Settlement",
+    metric: "<2 ms DO",
+    title: "Single-Writer Edge Ledgers Cut Verification Round-Trips",
+    text: "Colocating nonce-uniqueness checks inside single-writer SQLite Durable Objects holds payment verification under 2 ms, avoiding 80 ms external RPC hops on hot API routes.",
+  },
+  {
+    desk: "Energy Storage",
+    metric: "$112 / kWh",
+    title: "LFP Grid-Scale Pack Quotes Hit Five-Year Low in Europe",
+    text: "Four-hour utility battery tenders in Germany and Spain cleared 14% below Q3 benchmarks, shortening payback windows for colocated transit-yard substations.",
+  },
+  {
+    desk: "Protocol Desk",
+    metric: "HTTP 402 v2",
+    title: "Publishers Pilot Per-Article Settlement Without Logins",
+    text: "Three trade publications tested x402 v2 PAYMENT-REQUIRED headers alongside WebCrypto P-256 browser wallets, recording $0.001 single-article clears with zero account signup.",
+  },
+  {
+    desk: "Streaming Billing",
+    metric: "$0.0005 / sec",
+    title: "Metered SSE Endpoints Settle Strictly Delivered Sections",
+    text: "Under the upto scheme, clients sign a spend ceiling before headers flush and pay solely for delivered chunks; early disconnects release every unspent fraction back to the wallet.",
+  },
+  {
+    desk: "Freight Logistics",
+    metric: "14% faster",
+    title: "Automated Port Drayage Shifts to Per-Query Telemetry",
+    text: "Container dispatch platforms replaced flat monthly EDI feeds with metered per-manifest HTTP 402 lookups, paying only when vessel schedules change.",
+  },
+  {
+    desk: "Replay Guard",
+    metric: "409 Conflict",
+    title: "Idempotency-Key Binding Prevents Retry Double-Debits",
+    text: "Binding each Idempotency-Key to (nonce, wallet, resource, scheme) returns cached 200 receipts on dropped mobile connections while rejecting cross-route nonce reuse with HTTP 409.",
+  },
+  {
+    desk: "Municipal Policy",
+    metric: "3 cities",
+    title: "Chicago, Osaka, and Rotterdam Draft Shared Easement Standards",
+    text: "Joint engineering committees published open thermal-discharge and backup-power templates so municipal transit agencies can lease substation pads without bespoke permits.",
+  },
+  {
+    desk: "Closing Tape",
+    metric: "Final Receipt",
+    title: "End-of-Briefing Settlement Summary & Receipt Archive",
+    text: "All delivered briefing units are totaled atomically in the PaymentLedger Durable Object; the terminal SSE settlement frame carries the signed receipt and final remaining balance.",
+  },
 ];
 
 const PAID_ARTICLE_BODY = {
-  id: "x402-brief-2026-12",
-  title: "HTTP 402 Micropayment Settlement Boundaries at the Edge",
+  id: "signal-daily-2026-rail-microgrids",
+  desk: "Infrastructure Desk",
+  title: "Why Cities Are Turning Rail Yards Into Data Micro-Grids",
+  byline: "By M. Sato & E. Alvarez",
+  publishedAt: "2026-12-02",
+  readTime: "4 min read",
+  lead: "Across Chicago, Rotterdam, and Osaka, municipal planners are quietly repurposing dormant freight rail corridors into high-density substations and modular edge compute clusters. The draw is neither cheap real estate nor tax breaks: rail rights-of-way already carry high-voltage traction lines, dark fiber conduits, and contiguous cooling easements right into downtown cores.",
   pricing: {
     scheme: "exact",
     atomicUnits: EXACT_ARTICLE_PRICE,
@@ -106,16 +179,16 @@ const PAID_ARTICLE_BODY = {
   },
   sections: [
     {
-      heading: "Stateless Challenge, Stateful Single-Spend",
-      text: "The 402 challenge requires zero server storage. Double-spend defense requires an atomic ledger keyed by payer nonce so concurrent retries cannot debit twice or spend one signature across two routes.",
+      heading: "Traction Power Meets Low-Latency Edge Compute",
+      text: "Intermodal yards built for electric freight locomotives typically sit on 25 kV to 138 kV feeder taps that remain underutilized outside peak commuter hours. By installing containerized battery banks alongside 2-megawatt modular compute racks, transit authorities absorb regenerative braking surges and lease sub-3 millisecond metro interconnect capacity to logistics, grid, and financial workloads.",
     },
     {
-      heading: "Idempotent Retries vs. Cross-Resource Replay",
-      text: "Binding an Idempotency-Key to (nonce, wallet, scheme, resource) allows safe network retries after dropped responses while rejecting reuse of that same nonce on any other endpoint.",
+      heading: "Permitting Speed Beats Suburban Land Prices",
+      text: "Conventional hyperscale campuses face four-to-seven-year transmission interconnection queues. Rail corridors already hold industrial zoning, fiber ducts laid along the ballast, and pre-negotiated municipal easements. Rotterdam's Waalhaven pilot moved from lease signature to live rack telemetry in eleven months—less than a quarter of the regional substation median.",
     },
     {
-      heading: "Latency Budget Constraint",
-      text: "When an edge origin serves cached JSON in under 5 ms, an uncached 80 ms external facilitator or RPC verification hop accounts for over 90% of wall-clock latency.",
+      heading: "Why Micropayments Fit Metered Municipal Feeds",
+      text: "Grid operators publishing live feeder headroom, substation load curves, and thermal-discharge telemetry increasingly reject annual enterprise seat licenses in favor of per-request HTTP 402 endpoints. Automated routing software fetches a single corridor snapshot for $0.001, settles atomically via a signed P-256 authorization, and never manages a standing subscription or static bearer key.",
     },
   ],
 };
@@ -124,9 +197,21 @@ function roundMs(ms: number): number {
   return Math.round(ms * 100) / 100;
 }
 
-function sleep(ms: number): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
 }
 
 export function applySecurityHeaders(headers: Headers, isHtml = false): void {
@@ -473,7 +558,8 @@ async function handlePaidArticle(
 async function handlePaidStream(
   request: Request,
   url: URL,
-  ledger: PaymentLedgerStub
+  ledger: PaymentLedgerStub,
+  deps: RouterDeps
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return jsonResponse(
@@ -489,6 +575,7 @@ async function handlePaidStream(
   const requestedChunks = parseClampedInt(url.searchParams.get("chunks"), 8, 1, 12);
   const abortAfter = parseClampedInt(url.searchParams.get("abortAfter"), 0, 0, 12);
   const fastMode = url.searchParams.get("fast") === "1";
+  const paceMs = fastMode ? 0 : parseClampedInt(url.searchParams.get("paceMs"), 45, 0, 1500);
 
   if (!sigHeader) {
     const challenge = buildUptoChallenge(url.origin, "PAYMENT_REQUIRED");
@@ -678,8 +765,15 @@ async function handlePaidStream(
       });
       return res;
     })();
+    deps.waitUntil?.(settlementPromise);
     return settlementPromise;
   };
+
+  const onRequestAbort = () => {
+    cancelled = true;
+    void finalizeSettlement("client_disconnected");
+  };
+  request.signal?.addEventListener("abort", onRequestAbort, { once: true });
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -718,16 +812,20 @@ async function handlePaidStream(
           deliveredUnits += 1;
           const accruedAmount = deliveredUnits * UPTO_UNIT_PRICE;
           const ceilingRemaining = Math.max(0, authorizedCeiling - accruedAmount);
+          const section = BRIEFING_SECTIONS[(deliveredUnits - 1) % BRIEFING_SECTIONS.length];
 
           controller.enqueue(
             formatSseFrame("chunk", {
-              chunkId: `chunk-${deliveredUnits}`,
+              chunkId: `section-${deliveredUnits}`,
               index: deliveredUnits,
               requestedChunks,
               unitAmount: UPTO_UNIT_PRICE,
               accruedAmount,
               ceilingRemaining,
-              text: STREAM_SEGMENTS[(deliveredUnits - 1) % STREAM_SEGMENTS.length],
+              desk: section.desk,
+              metric: section.metric,
+              sectionTitle: section.title,
+              text: section.text,
             })
           );
 
@@ -745,8 +843,8 @@ async function handlePaidStream(
             break;
           }
 
-          if (!fastMode && i < requestedChunks) {
-            await sleep(45);
+          if (paceMs > 0 && i < requestedChunks) {
+            await sleep(paceMs, request.signal);
           }
         }
 
@@ -786,10 +884,13 @@ async function handlePaidStream(
             // Stream already closed by peer
           }
         }
+      } finally {
+        request.signal?.removeEventListener("abort", onRequestAbort);
       }
     },
     async cancel() {
       cancelled = true;
+      request.signal?.removeEventListener("abort", onRequestAbort);
       await finalizeSettlement("client_cancelled");
     },
   });
@@ -981,7 +1082,7 @@ export async function handleRouterRequest(
     }
 
     if (pathname === "/api/paid/stream") {
-      return await handlePaidStream(request, url, ledger);
+      return await handlePaidStream(request, url, ledger, deps);
     }
 
     if (pathname === "/facilitator/supported") {

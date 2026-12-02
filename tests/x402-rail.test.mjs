@@ -180,6 +180,10 @@ describe("x402 exact scheme (402 -> sign -> settle)", () => {
     assert.equal(receipt.settledAmount, String(EXACT_ARTICLE_PRICE));
     assert.equal(receipt.remainingBalance, "49000");
 
+    const paidJson = await paid.json();
+    assert.equal(paidJson.article.title, "Why Cities Are Turning Rail Yards Into Data Micro-Grids");
+    assert.equal(paidJson.article.sections.length, 3);
+
     const stateRes = await h.req("/api/wallet/state?session=test");
     const state = await stateRes.json();
     assert.equal(state.wallet.balance, 49000);
@@ -342,6 +346,9 @@ describe("x402 upto streaming metered scheme", () => {
     const chunkFrames = frames.filter((f) => f.event === "chunk");
     const settleFrame = frames.find((f) => f.event === "settlement");
     assert.equal(chunkFrames.length, 6);
+    assert.ok(chunkFrames[0].data.sectionTitle);
+    assert.ok(chunkFrames[0].data.desk);
+    assert.ok(chunkFrames[0].data.metric);
     assert.ok(settleFrame);
     assert.equal(settleFrame.data.deliveredUnits, 6);
     assert.equal(settleFrame.data.settledAmount, 3000);

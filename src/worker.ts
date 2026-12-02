@@ -95,7 +95,7 @@ export class PaymentLedger extends DurableObject<Env> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return handleRouterRequest(request, {
       getLedger(sessionId: string) {
         const id = env.PAYMENT_LEDGER.idFromName(sessionId);
@@ -103,6 +103,9 @@ export default {
       },
       fetchAsset(req: Request) {
         return env.ASSETS.fetch(req);
+      },
+      waitUntil(promise: Promise<unknown>) {
+        ctx.waitUntil(promise);
       },
     });
   },
